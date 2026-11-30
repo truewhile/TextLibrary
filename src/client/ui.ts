@@ -48,6 +48,26 @@ export function formatClock(iso: string): string {
   return date.toLocaleString("zh-CN", { hour12: false });
 }
 
+/** Copy plain text; falls back to a temporary textarea when Clipboard API is blocked. */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    try {
+      const area = el("textarea", { style: "position:fixed;opacity:0;top:0;left:0" });
+      area.value = text;
+      document.body.append(area);
+      area.select();
+      const ok = document.execCommand("copy");
+      area.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+}
+
 type ToastKind = "info" | "ok" | "err";
 
 let toastHost: HTMLElement | null = null;

@@ -1175,11 +1175,17 @@ input.field::placeholder {
 }
 
 .md-preview pre {
+  position: relative;
   padding: 12px 14px;
   overflow: auto;
   border-radius: 9px;
   background: var(--pre-bg);
   border: 1px solid var(--line);
+}
+
+.md-preview pre.md-code-block {
+  /* Leave a quiet top strip for the IDEA-style copy affordance. */
+  padding-top: 28px;
 }
 
 .md-preview pre code {
@@ -1188,6 +1194,47 @@ input.field::placeholder {
   background: transparent;
   font-size: 12.5px;
   line-height: 1.6;
+}
+
+.md-code-copy {
+  position: absolute;
+  top: 5px;
+  left: 7px;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+  opacity: 0.55;
+  transition: opacity 0.12s ease, color 0.12s ease, background 0.12s ease;
+}
+
+.md-preview pre:hover .md-code-copy,
+.md-code-copy:focus-visible {
+  opacity: 0.95;
+  color: var(--text-dim);
+}
+
+.md-code-copy:hover,
+.md-code-copy:focus-visible {
+  background: var(--bg-elev-2);
+  color: var(--text);
+}
+
+.md-code-copy.is-copied {
+  opacity: 1;
+  color: var(--ok);
+}
+
+.md-code-copy:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .md-preview table {

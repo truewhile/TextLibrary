@@ -6,7 +6,13 @@ import { createGroupPicker, createTagEditor, type GroupPickerHandle, type TagEdi
 import { allGroupPaths, buildSections, collectTags, filterItems, isSectionHidden, type GroupSection } from "./taxonomy-view";
 import { groupAncestors, normalizeGroup } from "../shared/taxonomy";
 import { openShareDialog as showShareDialog } from "./share-dialog";
-import { isMarkdownLang, MD_VIEW_MODES, renderMarkdown, type MdViewMode } from "./md-preview";
+import {
+  enhanceMarkdownCodeBlocks,
+  isMarkdownLang,
+  MD_VIEW_MODES,
+  renderMarkdown,
+  type MdViewMode,
+} from "./md-preview";
 import { formatDocument, formatSupport } from "./format";
 import { diffLayout } from "./diff-layout";
 import {
@@ -665,6 +671,7 @@ function refreshPreview() {
     return;
   }
   previewHost.innerHTML = renderMarkdown(source);
+  enhanceMarkdownCodeBlocks(previewHost);
 }
 
 function setEnabled(enabled: boolean) {

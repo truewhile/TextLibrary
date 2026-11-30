@@ -93,21 +93,22 @@ function activeBlock(state: EditorState, layout: (LineGuides | undefined)[]): Ac
 }
 
 /**
- * Background layers for one line, one per open indent. Layout columns are the
- * indent depths of those blocks (where each block's own text starts); the guide
- * for a block is painted at its *parent* start — column 0 for the outermost —
- * so the line runs under the parent key the way editors like VS Code draw it,
- * instead of through the child glyphs.
+ * Background layers for one line, one per open indent. Each column is the depth
+ * where a block's own text starts, and its guide is painted half a character to
+ * the left of that text — one guide per nesting level, always inside the
+ * whitespace it guards. Painting at another level's column (the parent's, or a
+ * fixed multiple) shifts the whole ladder sideways and the lines stop matching
+ * the indent they belong to.
  *
- * `ch` tracks the monospace glyph grid. The `::before` origin is shifted by
- * CodeMirror's `.cm-line` padding-left (6px) so `0ch` lands on the first glyph.
+ * `ch` is the monospace cell width: `column ch` lands exactly on the first
+ * character of that column because the `::before` origin is aligned with the
+ * text start. Half a cell keeps the 1px line off the glyph's ink.
  */
 function guideStyle(columns: number[], activeColumn: number | null): string {
   return columns
-    .map((column, index) => {
+    .map((column) => {
       const color = column === activeColumn ? "--indent-guide-active" : "--indent-guide";
-      const paintAt = index === 0 ? 0 : columns[index - 1];
-      return `linear-gradient(var(${color}), var(${color})) ${paintAt}ch 0/1px 100% no-repeat`;
+      return `linear-gradient(var(${color}), var(${color})) ${column - 0.5}ch 0/1px 100% no-repeat`;
     })
     .join(",");
 }

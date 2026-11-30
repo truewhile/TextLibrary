@@ -5,25 +5,34 @@
     <title>indent guide probe</title>
     <style>
       html, body { margin: 0; height: 100%; }
-      #host { height: 100%; }
+      .editor-wrap { height: 100%; }
+      .cm-host { height: 100%; }
     </style>
   </head>
   <body>
-    <div class="editor-wrap" id="host"></div>
+    <div class="editor-wrap" id="wrap">
+      <div class="cm-host" id="cmhost"></div>
+    </div>
     <script type="module">
       import "./src/client/style.css";
       import { createEditor } from "./src/client/editor.ts";
 
-      const doc = `sniffer:
-  enable: true
-  sniff:
-    HTTP:
-      ports: [80]
-    TLS:
-      ports: [443]`;
+      const doc = `mihomo:
+  sniffer:
+    enable: true
+    sniff:
+      HTTP:
+        ports: [80, 8080-8880]
+      TLS:
+        ports: [443]
+    force-domain:
+      - "+.v2ex.com"
+dns:
+  nameserver:
+    - 223.5.5.5`;
 
       const handle = createEditor(
-        document.getElementById("host"),
+        document.getElementById("cmhost"),
         { content: doc, kind: "doc", lang: "yaml", theme: "dark", wrap: false },
         () => {},
       );

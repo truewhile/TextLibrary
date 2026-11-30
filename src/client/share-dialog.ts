@@ -1,5 +1,7 @@
 import { api, ApiError, type ShareSummary } from "./api";
-import { confirmDialog, el, formatBytes, toast } from "./ui";
+import { confirmDialog, copyText, el, formatBytes, toast } from "./ui";
+
+export { copyText };
 import {
   MAX_FILENAME,
   MAX_PASSWORD_LENGTH,
@@ -31,26 +33,6 @@ export function fullShareUrl(share: { path: string; protected: boolean }): strin
   const password = share.protected ? recallPassword(share.path) : "";
   const url = new URL(password ? `${path}?p=${encodeURIComponent(password)}` : path, location.origin);
   return url.toString();
-}
-
-export async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    // Clipboard APIs need a secure context; fall back to a temporary selection.
-    try {
-      const area = el("textarea", { style: "position:fixed;opacity:0;top:0;left:0" });
-      area.value = text;
-      document.body.append(area);
-      area.select();
-      const ok = document.execCommand("copy");
-      area.remove();
-      return ok;
-    } catch {
-      return false;
-    }
-  }
 }
 
 export function openShareDialog(share: { slug: string; title: string; size: number }) {
