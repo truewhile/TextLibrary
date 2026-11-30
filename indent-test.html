@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <title>indent guide probe</title>
+    <style>
+      html, body { margin: 0; height: 100%; }
+      #host { height: 100%; }
+    </style>
+  </head>
+  <body>
+    <div class="editor-wrap" id="host"></div>
+    <script type="module">
+      import "./src/client/style.css";
+      import { createEditor } from "./src/client/editor.ts";
+
+      const doc = `sniffer:
+  enable: true
+  sniff:
+    HTTP:
+      ports: [80]
+    TLS:
+      ports: [443]`;
+
+      const handle = createEditor(
+        document.getElementById("host"),
+        { content: doc, kind: "doc", lang: "yaml", theme: "dark", wrap: false },
+        () => {},
+      );
+      window.__editor = handle;
+    </script>
+  </body>
+</html>

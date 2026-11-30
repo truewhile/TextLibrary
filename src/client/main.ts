@@ -4,7 +4,7 @@ import { createEditor, type EditorHandle } from "./editor";
 import { confirmDialog, el, formatBytes, formatClock, promptDialog, timeAgo, toast } from "./ui";
 import { createGroupPicker, createTagEditor, type GroupPickerHandle, type TagEditorHandle } from "./taxonomy-editor";
 import { allGroupPaths, buildSections, collectTags, filterItems, isSectionHidden, type GroupSection } from "./taxonomy-view";
-import { normalizeGroup } from "../shared/taxonomy";
+import { groupAncestors, normalizeGroup } from "../shared/taxonomy";
 import { openShareDialog as showShareDialog } from "./share-dialog";
 import { isMarkdownLang, MD_VIEW_MODES, renderMarkdown, type MdViewMode } from "./md-preview";
 import { formatDocument, formatSupport } from "./format";
@@ -18,6 +18,7 @@ import {
   setThemePreference,
   type ThemePreference,
 } from "./theme";
+import { looksBinary, planUploads, type UploadPlan } from "./upload";
 
 const DOC_LANGS = ["markdown", "text", "json", "yaml"];
 const SCRIPT_LANGS = ["javascript", "typescript", "shell", "python", "powershell", "text"];
@@ -524,6 +525,7 @@ function renderShell() {
           style: "height:30px",
           onclick: () => void createNew(),
         }, ["+ 新建"]),
+        createUploadControl(),
         searchInput,
       ]),
       tagFilterHost,
@@ -1180,6 +1182,180 @@ async function createNew() {
   titleInput?.focus();
   renderList();
   closeNav();
+}
+
+/* --------------------------------- upload -------------------------------- */
+
+const UPLOAD_ACCEPT =
+  ".md,.markdown,.txt,.json,.yml,.yaml,.js,.mjs,.cjs,.ts,.sh,.bash,.py,.ps1,text/plain,text/markdown,application/json";
+
+let uploading = false;
+
+function createUploadControl(): HTMLElement {
+  const wrap = el("div", { class: "upload-wrap" });
+  const button = el(
+    "button",
+    {
+      type: "button",
+      class: "btn btn-sm",
+      style: "height:30px",
+      title: "上传文件或文件夹；文件夹会按目录树自动建分组",
+    },
+    ["上传"],
+  );
+
+  const menu = el("div", { class: "upload-menu" }, [
+    el(
+      "button",
+      {
+        type: "button",
+        class: "upload-menu-item",
+        onclick: () => {
+          closeMenu();
+          fileInput.click();
+        },
+      },
+      ["上传文件"],
+    ),
+    el(
+      "button",
+      {
+        type: "button",
+        class: "upload-menu-item",
+        onclick: () => {
+          closeMenu();
+          folderInput.click();
+        },
+      },
+      ["上传文件夹"],
+    ),
+  ]);
+  menu.hidden = true;
+
+  const fileInput = el("input", {
+    type: "file",
+    multiple: true,
+    accept: UPLOAD_ACCEPT,
+    class: "upload-input",
+    onchange: () => {
+      const list = fileInput.files;
+      fileInput.value = "";
+      if (list?.length) void runUpload(list);
+    },
+  });
+
+  const folderInput = el("input", {
+    type: "file",
+    class: "upload-input",
+    onchange: () => {
+      const list = folderInput.files;
+      folderInput.value = "";
+      if (list?.length) void runUpload(list);
+    },
+  });
+  folderInput.multiple = true;
+  folderInput.setAttribute("webkitdirectory", "");
+  folderInput.setAttribute("directory", "");
+
+  const closeMenu = () => {
+    menu.hidden = true;
+    button.setAttribute("aria-expanded", "false");
+  };
+
+  const toggleMenu = () => {
+    const open = menu.hidden;
+    menu.hidden = !open;
+    button.setAttribute("aria-expanded", open ? "true" : "false");
+  };
+
+  button.setAttribute("aria-haspopup", "menu");
+  button.setAttribute("aria-expanded", "false");
+  button.addEventListener("click", (event) => {
+    event.stopPropagation();
+    toggleMenu();
+  });
+
+  const onDocClick = (event: MouseEvent) => {
+    if (!wrap.contains(event.target as Node)) closeMenu();
+  };
+  document.addEventListener("click", onDocClick);
+
+  wrap.append(button, menu, fileInput, folderInput);
+  return wrap;
+}
+
+async function runUpload(fileList: FileList) {
+  if (uploading) {
+    toast("正在上传，请稍候");
+    return;
+  }
+
+  const { plans, skipped } = planUploads(fileList, state.items.map((item) => item.slug));
+  if (!plans.length) {
+    const reason = skipped[0] ? `：${skipped[0].reason}` : "";
+    toast(`没有可上传的文件${reason}`, "err");
+    return;
+  }
+
+  uploading = true;
+  let okCount = 0;
+  const failed: string[] = [];
+  const createdGroups = new Set<string>();
+  toast(`正在上传 ${plans.length} 个文件…`);
+
+  try {
+    for (const plan of plans) {
+      try {
+        await uploadOne(plan);
+        okCount++;
+        if (plan.group) createdGroups.add(plan.group);
+      } catch (error) {
+        failed.push(`${plan.title}（${(error as Error).message}）`);
+      }
+    }
+  } finally {
+    uploading = false;
+  }
+
+  for (const group of createdGroups) {
+    state.collapsedGroups.delete(group);
+    for (const ancestor of groupAncestors(group)) state.collapsedGroups.delete(ancestor);
+  }
+
+  renderTagFilter();
+  renderList();
+
+  const bits: string[] = [];
+  if (okCount) bits.push(`成功 ${okCount} 个`);
+  if (createdGroups.size) bits.push(`分组 ${createdGroups.size} 个`);
+  if (skipped.length) bits.push(`跳过 ${skipped.length} 个`);
+  if (failed.length) bits.push(`失败 ${failed.length} 个`);
+
+  if (failed.length && !okCount) {
+    toast(`上传失败：${failed[0]}`, "err");
+  } else if (failed.length) {
+    toast(`${bits.join("，")}。首个失败：${failed[0]}`, "err");
+  } else {
+    toast(bits.join("，") || "上传完成", "ok");
+  }
+}
+
+async function uploadOne(plan: UploadPlan) {
+  const content = await plan.file.text();
+  if (looksBinary(content)) {
+    throw new Error("疑似二进制文件");
+  }
+  const meta = await api.save(plan.slug, {
+    content,
+    title: plan.title,
+    kind: plan.kind,
+    lang: plan.lang,
+    group: plan.group,
+    tags: [],
+  });
+  const existed = state.items.some((item) => item.slug === meta.slug);
+  if (existed) state.items = state.items.map((item) => (item.slug === meta.slug ? meta : item));
+  else state.items = [meta, ...state.items];
 }
 
 async function save(): Promise<boolean> {
