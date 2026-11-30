@@ -93,18 +93,27 @@ function activeBlock(state: EditorState, layout: (LineGuides | undefined)[]): Ac
 }
 
 /**
- * Background layers for one line, one per guide column. `ch` tracks the text
- * start because the editor font is monospace, and the line is centred in the
- * column it guards so the guide never touches a glyph.
+ * Background layers for one line, one per open indent. Layout columns are the
+ * indent depths of those blocks (where each block's own text starts); the guide
+ * for a block is painted at its *parent* start — column 0 for the outermost —
+ * so the line runs under the parent key the way editors like VS Code draw it,
+ * instead of through the child glyphs.
+ *
+ * `ch` tracks the monospace glyph grid. The `::before` origin is shifted by
+ * CodeMirror's `.cm-line` padding-left (6px) so `0ch` lands on the first glyph.
  */
 function guideStyle(columns: number[], activeColumn: number | null): string {
   return columns
-    .map((column) => {
+    .map((column, index) => {
       const color = column === activeColumn ? "--indent-guide-active" : "--indent-guide";
-      return `linear-gradient(var(${color}), var(${color})) ${column - 0.5}ch 0/1px 100% no-repeat`;
+      const paintAt = index === 0 ? 0 : columns[index - 1];
+      return `linear-gradient(var(${color}), var(${color})) ${paintAt}ch 0/1px 100% no-repeat`;
     })
     .join(",");
 }
+
+/** Must match CodeMirror's `.cm-line` padding-left (`0 2px 0 6px`). */
+const LINE_PAD_LEFT = "6px";
 
 const guideTheme = EditorView.baseTheme({
   ".cm-line": { position: "relative" },
@@ -112,9 +121,7 @@ const guideTheme = EditorView.baseTheme({
     content: '""',
     position: "absolute",
     top: "0",
-    // `.cm-line` is inset by 2px; matching it lines the `ch` grid up with the
-    // glyphs rather than with the padding edge.
-    left: "2px",
+    left: LINE_PAD_LEFT,
     right: "0",
     bottom: "0",
     background: "var(--indent-guides)",
