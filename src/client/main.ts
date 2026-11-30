@@ -23,6 +23,7 @@ const DOC_LANGS = ["markdown", "text", "json", "yaml"];
 const SCRIPT_LANGS = ["javascript", "typescript", "shell", "python", "powershell", "text"];
 const MD_VIEW_STORAGE_KEY = "textlibrary.mdViewMode";
 const WRAP_STORAGE_KEY = "textlibrary.wrapMode";
+const SIDEBAR_STORAGE_KEY = "textlibrary.sidebarCollapsed";
 
 /** `wrap` soft-wraps long lines; `scroll` lets them overflow and pans at the bottom. */
 type WrapMode = "wrap" | "scroll";
@@ -117,10 +118,65 @@ function setNavOpen(open: boolean) {
   if (!shellEl) return;
   shellEl.classList.toggle("nav-open", open);
   navToggleBtn?.setAttribute("aria-expanded", open ? "true" : "false");
+  syncNavToggle();
 }
 
 function closeNav() {
   setNavOpen(false);
+}
+
+/**
+ * Desktop collapse is a separate axis from the phone drawer: on wide screens
+ * the sidebar is a grid column that can be folded away to give the editor the
+ * full width. The preference is stored so it survives reloads.
+ */
+function isDesktopSidebarCollapsed(): boolean {
+  return shellEl?.classList.contains("nav-collapsed") ?? false;
+}
+
+function setDesktopSidebarCollapsed(collapsed: boolean) {
+  if (!shellEl) return;
+  shellEl.classList.toggle("nav-collapsed", collapsed);
+  localStorage.setItem(SIDEBAR_STORAGE_KEY, collapsed ? "1" : "0");
+  syncNavToggle();
+  // The editor gains or loses a column, so CodeMirror has to re-measure.
+  queueMicrotask(() => editor?.view.requestMeasure());
+}
+
+function loadDesktopSidebarCollapsed(): boolean {
+  return localStorage.getItem(SIDEBAR_STORAGE_KEY) === "1";
+}
+
+/**
+ * One button drives both layouts: below the breakpoint it opens the drawer,
+ * above it it folds the sidebar column away.
+ */
+function toggleSidebar() {
+  if (compactMq.matches) {
+    setNavOpen(!shellEl?.classList.contains("nav-open"));
+    return;
+  }
+  setDesktopSidebarCollapsed(!isDesktopSidebarCollapsed());
+}
+
+/** Reflect the current layout in the button's glyph, label and aria state. */
+function syncNavToggle() {
+  if (!navToggleBtn) return;
+  if (compactMq.matches) {
+    // The drawer already has its own ✕ close button, so this one stays ☰ and
+    // only reports state through aria-expanded.
+    const open = shellEl?.classList.contains("nav-open") ?? false;
+    navToggleBtn.textContent = "☰";
+    navToggleBtn.setAttribute("aria-label", open ? "关闭目录" : "打开目录");
+    navToggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    navToggleBtn.title = open ? "关闭目录" : "打开目录";
+    return;
+  }
+  const collapsed = isDesktopSidebarCollapsed();
+  navToggleBtn.textContent = "☰";
+  navToggleBtn.setAttribute("aria-label", collapsed ? "展开目录" : "收起目录");
+  navToggleBtn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+  navToggleBtn.title = collapsed ? "展开目录" : "收起目录";
 }
 
 function loadWrapMode(): WrapMode {
@@ -409,10 +465,10 @@ function renderShell() {
   const navToggle = el("button", {
     class: "icon-button nav-toggle",
     type: "button",
-    onclick: () => setNavOpen(!shellEl?.classList.contains("nav-open")),
+    onclick: () => toggleSidebar(),
   }, ["☰"]);
-  navToggle.setAttribute("aria-label", "打开目录");
-  navToggle.setAttribute("aria-expanded", "false");
+  navToggle.setAttribute("aria-label", "收起目录");
+  navToggle.setAttribute("aria-expanded", "true");
   navToggleBtn = navToggle;
 
   const navClose = el("button", {
@@ -480,6 +536,8 @@ function renderShell() {
 
   root.replaceChildren(shellEl);
 
+  shellEl.classList.toggle("nav-collapsed", loadDesktopSidebarCollapsed());
+
   renderViewModeToggle();
   renderWrapToggle();
   setKindOptions(kindSelect, "doc");
@@ -489,6 +547,7 @@ function renderShell() {
   syncTopbar();
   syncMdViewUi();
   applyWrapMode();
+  syncNavToggle();
   renderList();
 }
 
@@ -1454,6 +1513,7 @@ compactMq.addEventListener("change", () => {
   if (!compactMq.matches) closeNav();
   renderViewModeToggle();
   syncMdViewUi();
+  syncNavToggle();
 });
 
 document.addEventListener("keydown", (event) => {

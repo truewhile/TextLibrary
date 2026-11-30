@@ -251,6 +251,11 @@ input.field::placeholder {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  /* The desktop collapse animates this column to zero width; clipping here keeps
+     the 288px of content from spilling over the editor mid-transition in either
+     direction. The scrollable tree is `.item-list`, so nothing needs to escape. */
+  min-width: 0;
+  overflow: hidden;
   border-right: 1px solid var(--line);
   background: var(--surface-sidebar);
   backdrop-filter: blur(14px);
@@ -1648,12 +1653,51 @@ input.field::placeholder {
 
 /* Hidden until the phone layout turns them on; placed after `.icon-button` so it
    wins on equal specificity. */
-.nav-toggle,
 .nav-close,
 .more-btn,
 .save-btn-mobile,
 .nav-backdrop {
   display: none;
+}
+
+/*
+ * Desktop sidebar collapse. The grid column animates to zero and the panel is
+ * clipped, so the editor reflows smoothly instead of snapping.
+ *
+ * Scoped to above the phone breakpoint: below it the sidebar is a fixed,
+ * out-of-flow drawer, and changing the grid tracks there would push the main
+ * pane into the zero-width first column.
+ */
+@media (min-width: 761px) {
+  .shell {
+    transition: grid-template-columns 0.24s ease;
+  }
+
+  .shell.nav-collapsed {
+    grid-template-columns: 0 minmax(0, 1fr);
+  }
+
+  /* Deferring `visibility` keeps the panel painted while the column closes, then
+     drops it out of the tab order once the animation has finished. */
+  .shell .sidebar {
+    transition: visibility 0s linear 0s;
+  }
+
+  .shell.nav-collapsed .sidebar {
+    border-right-color: transparent;
+    visibility: hidden;
+    transition: visibility 0s linear 0.24s;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shell {
+    transition: none;
+  }
+
+  .shell.nav-collapsed .sidebar {
+    transition: none;
+  }
 }
 
 /* Keep file tree left / editor right at tablet widths; only shrink the sidebar. */
