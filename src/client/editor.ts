@@ -12,7 +12,7 @@ import { shell } from "@codemirror/legacy-modes/mode/shell";
 import { python } from "@codemirror/legacy-modes/mode/python";
 import { powerShell } from "@codemirror/legacy-modes/mode/powershell";
 import { oneDark } from "@codemirror/theme-one-dark";
-import { indentationMarkers } from "@replit/codemirror-indentation-markers";
+import { indentGuides } from "./indent-guides";
 import type { ItemKind } from "./api";
 import type { ResolvedTheme } from "./theme";
 import { syntaxHighlightingFor } from "./syntax-highlight";
@@ -111,38 +111,22 @@ function languageExtension(kind: ItemKind, lang: string): Extension {
 }
 
 /**
- * Indentation guides, one column per indent unit, shared by every editor view.
+ * Indentation guides, one column per nesting level, shared by every editor
+ * view. The columns come from the document's own indentation stack rather than
+ * from a fixed two-space unit: YAML accepts any consistent indent, and a
+ * unit-divisible level collapses distinct levels onto one guide.
  *
- * `indentationMarkers` emits a style module per call, and CodeMirror never
- * removes those modules. Calling it once per theme therefore left two modules
- * fighting over the same light/dark selector, and whichever was inserted last
- * won in both themes — which silently reverted the light palette to the
- * library's near-white default. Registering a single instance with both
- * palettes lets the editor's own light/dark class pick the right one.
- *
- * Colours are tuned per theme: on the dark surface `--line-strong`-level greys
- * read as guides without competing with tokens, while the light surface needs a
- * deeper tone than `--line` or the 1px line vanishes against white. The active
- * column is only slightly brighter so the current block reads as a highlight
- * rather than a second accent colour.
- *
- * The plugin paints its gradient on a `z-index: -1` pseudo-element, so on the
- * cursor's line the active-line tint covers it. Lifting that layer to `z-index:
- * 0` re-draws the guides on top of the tint; they only occupy whitespace, so the
- * 1px lines never cross a glyph.
+ * The guides read their colours from `--indent-guide` / `--indent-guide-active`
+ * in `style.css`, so the light and dark palettes follow the app theme without a
+ * second style module per theme, and the diff panes pick up the same colours.
+ * They paint behind the line via a `z-index: -1` pseudo-element; on the cursor's
+ * line the active-block tint would cover them, so lifting the layer to `0`
+ * keeps them visible. They only occupy whitespace, so no glyph is crossed.
  */
-const indentGuides: Extension = [
-  indentationMarkers({
-    thickness: 1,
-    colors: {
-      light: "#c6d0df",
-      dark: "#3b4557",
-      activeLight: "#93a5bf",
-      activeDark: "#6d80a1",
-    },
-  }),
+const indentGuidesExtension: Extension = [
+  indentGuides,
   EditorView.theme({
-    ".cm-line.cm-activeLine.cm-indent-markers::before": { zIndex: "0" },
+    ".cm-line.cm-activeLine.cm-indent-guides::before": { zIndex: "0" },
   }),
 ];
 
@@ -159,7 +143,7 @@ export function editorThemeExtension(theme: ResolvedTheme): Extension {
         ".cm-selectionMatch": { backgroundColor: "rgba(77, 141, 255, 0.18)" },
       }),
       syntaxHighlightingFor("dark"),
-      indentGuides,
+      indentGuidesExtension,
     ];
   }
   return [
@@ -180,7 +164,7 @@ export function editorThemeExtension(theme: ResolvedTheme): Extension {
       ".cm-selectionMatch": { backgroundColor: "rgba(59, 122, 239, 0.14)" },
     }),
     syntaxHighlightingFor("light"),
-    indentGuides,
+    indentGuidesExtension,
   ];
 }
 

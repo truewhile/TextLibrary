@@ -79,7 +79,11 @@ let kindSelect: HTMLSelectElement | null = null;
 let langSelect: HTMLSelectElement | null = null;
 let statusHost: HTMLElement | null = null;
 let saveBtn: HTMLButtonElement | null = null;
+let saveBtnMobile: HTMLButtonElement | null = null;
 let formatBtn: HTMLButtonElement | null = null;
+let revBtn: HTMLButtonElement | null = null;
+let deleteBtn: HTMLButtonElement | null = null;
+let logoutBtn: HTMLButtonElement | null = null;
 let downloadBtn: HTMLAnchorElement | null = null;
 let shareBtn: HTMLButtonElement | null = null;
 let groupPicker: GroupPickerHandle | null = null;
@@ -93,8 +97,31 @@ let previewHost: HTMLElement | null = null;
 let editorWrap: HTMLElement | null = null;
 let mdViewMode: MdViewMode = loadMdViewMode();
 let wrapMode: WrapMode = loadWrapMode();
+/**
+ * Below this width the sidebar is a drawer and a two-pane Markdown preview is
+ * too narrow to read, so "分栏" collapses back to the editor.
+ */
+const COMPACT_QUERY = "(max-width: 760px)";
+const compactMq = window.matchMedia(COMPACT_QUERY);
+let shellEl: HTMLElement | null = null;
+let navToggleBtn: HTMLButtonElement | null = null;
 /** Guards the format button against a second click while a format is running. */
 let formatting = false;
+
+/**
+ * The sidebar is an off-canvas drawer below the tablet breakpoint. The class on
+ * `.shell` drives both the slide-in panel and its backdrop, so opening and
+ * closing stay in sync with one piece of state.
+ */
+function setNavOpen(open: boolean) {
+  if (!shellEl) return;
+  shellEl.classList.toggle("nav-open", open);
+  navToggleBtn?.setAttribute("aria-expanded", open ? "true" : "false");
+}
+
+function closeNav() {
+  setNavOpen(false);
+}
 
 function loadWrapMode(): WrapMode {
   const saved = localStorage.getItem(WRAP_STORAGE_KEY);
@@ -328,27 +355,35 @@ function renderShell() {
   tagFilterHost = el("div", { class: "tag-filter" });
 
   formatBtn = el("button", {
-    class: "btn",
+    class: "btn topbar-secondary",
     title: "格式化整个文档",
     onclick: () => void runFormat(),
   }, ["格式化"]);
-  saveBtn = el("button", { class: "btn btn-primary", onclick: () => void save() }, ["保存"]);
-  const revBtn = el("button", { class: "btn", onclick: () => void openRevisions() }, ["历史版本"]);
-  downloadBtn = el("a", { class: "btn" }, ["下载"]);
+  const makeSaveBtn = (extra: string) =>
+    el("button", { class: `btn btn-primary ${extra}`, onclick: () => void save() }, ["保存"]);
+  saveBtn = makeSaveBtn("save-btn-desktop");
+  saveBtnMobile = makeSaveBtn("save-btn-mobile");
+  revBtn = el("button", { class: "btn topbar-secondary", onclick: () => void openRevisions() }, ["历史版本"]);
+  downloadBtn = el("a", { class: "btn topbar-secondary" }, ["下载"]);
   shareBtn = el("button", {
-    class: "btn",
+    class: "btn topbar-secondary",
     title: "创建自定义下载分享链接",
     onclick: () => openShareDialog(),
   }, ["分享"]);
-  const deleteBtn = el("button", { class: "btn btn-ghost btn-danger", onclick: () => void removeActive() }, ["删除"]);
-  const logoutBtn = el("button", {
-    class: "btn btn-ghost",
+  const deleteBtnVar = el("button", {
+    class: "btn btn-ghost btn-danger topbar-secondary",
+    onclick: () => void removeActive(),
+  }, ["删除"]);
+  deleteBtn = deleteBtnVar;
+  const logoutBtnVar = el("button", {
+    class: "btn btn-ghost topbar-secondary",
     title: "清除本机令牌",
     onclick: () => {
       setToken("");
       renderGate();
     },
   }, ["退出"]);
+  logoutBtn = logoutBtnVar;
 
   statusHost = el("span", { class: "status" });
   viewModeHost = el("div", {
@@ -371,49 +406,79 @@ function renderShell() {
     previewHost,
   ]);
 
-  root.replaceChildren(
-    el("div", { class: "shell" }, [
-      el("aside", { class: "sidebar" }, [
-        el("div", { class: "brand" }, [
-          el("div", { class: "brand-mark" }, ["⚡"]),
-          el("div", {}, [
-            el("div", { class: "brand-title" }, ["TextLibrary"]),
-            el("div", { class: "brand-sub" }, ["脚本与文档库"]),
-          ]),
+  const navToggle = el("button", {
+    class: "icon-button nav-toggle",
+    type: "button",
+    onclick: () => setNavOpen(!shellEl?.classList.contains("nav-open")),
+  }, ["☰"]);
+  navToggle.setAttribute("aria-label", "打开目录");
+  navToggle.setAttribute("aria-expanded", "false");
+  navToggleBtn = navToggle;
+
+  const navClose = el("button", {
+    class: "icon-button nav-close",
+    type: "button",
+    onclick: () => closeNav(),
+  }, ["✕"]);
+  navClose.setAttribute("aria-label", "关闭目录");
+
+  const moreBtn = el("button", {
+    class: "icon-button more-btn",
+    type: "button",
+    title: "更多操作",
+    onclick: () => openMoreSheet(),
+  }, ["⋯"]);
+  moreBtn.setAttribute("aria-label", "更多操作");
+
+  // Everything that used to sit in one wrapping row. The group is `display:
+  // contents` on desktop so the children keep their original order, and becomes
+  // one horizontally scrollable strip under the title on phones.
+  const actions = el("div", { class: "topbar-actions" }, [
+    kindSelect,
+    langSelect,
+    wrapHost,
+    viewModeHost,
+    statusHost,
+    downloadBtn,
+    shareBtn,
+    revBtn,
+    formatBtn,
+    saveBtn,
+    deleteBtn,
+    logoutBtn,
+  ]);
+
+  shellEl = el("div", { class: "shell" }, [
+    el("aside", { class: "sidebar" }, [
+      el("div", { class: "brand" }, [
+        el("div", { class: "brand-mark" }, ["⚡"]),
+        el("div", { class: "brand-text" }, [
+          el("div", { class: "brand-title" }, ["TextLibrary"]),
+          el("div", { class: "brand-sub" }, ["脚本与文档库"]),
         ]),
-        el("div", { class: "theme-toggle-row" }, [createThemeToggle()]),
-        el("div", { class: "sidebar-tools" }, [
-          el("button", {
-            class: "btn btn-primary btn-sm",
-            style: "height:30px",
-            onclick: () => void createNew(),
-          }, ["+ 新建"]),
-          searchInput,
-        ]),
-        tagFilterHost,
-        listHost,
+        navClose,
       ]),
-      el("main", { class: "main" }, [
-        el("header", { class: "topbar" }, [
-          titleInput,
-          kindSelect,
-          langSelect,
-          wrapHost,
-          viewModeHost,
-          statusHost,
-          downloadBtn,
-          shareBtn,
-          revBtn,
-          formatBtn,
-          saveBtn,
-          deleteBtn,
-          logoutBtn,
-        ]),
-        metaRow,
-        editorWrap,
+      el("div", { class: "theme-toggle-row" }, [createThemeToggle()]),
+      el("div", { class: "sidebar-tools" }, [
+        el("button", {
+          class: "btn btn-primary btn-sm",
+          style: "height:30px",
+          onclick: () => void createNew(),
+        }, ["+ 新建"]),
+        searchInput,
       ]),
+      tagFilterHost,
+      listHost,
     ]),
-  );
+    el("div", { class: "nav-backdrop", onclick: () => closeNav() }),
+    el("main", { class: "main" }, [
+      el("header", { class: "topbar" }, [navToggle, titleInput, actions, saveBtnMobile, moreBtn]),
+      metaRow,
+      editorWrap,
+    ]),
+  ]);
+
+  root.replaceChildren(shellEl);
 
   renderViewModeToggle();
   renderWrapToggle();
@@ -429,15 +494,21 @@ function renderShell() {
 
 function renderViewModeToggle() {
   if (!viewModeHost) return;
+  // Two panes do not fit a phone; "分栏" would only be a third name for the
+  // preview, so the compact toolbar offers the two modes it can actually show.
+  const modes = compactMq.matches
+    ? MD_VIEW_MODES.filter((mode) => mode.id !== "split")
+    : MD_VIEW_MODES;
+  const current = compactMq.matches && mdViewMode === "split" ? "preview" : mdViewMode;
   viewModeHost.replaceChildren(
-    ...MD_VIEW_MODES.map((mode) =>
+    ...modes.map((mode) =>
       el(
         "button",
         {
           type: "button",
-          class: `view-mode-btn${mdViewMode === mode.id ? " active" : ""}`,
+          class: `view-mode-btn${current === mode.id ? " active" : ""}`,
           role: "radio",
-          ariaChecked: mdViewMode === mode.id ? "true" : "false",
+          ariaChecked: current === mode.id ? "true" : "false",
           title: mode.title,
           onclick: () => setMdViewMode(mode.id),
         },
@@ -509,7 +580,10 @@ function syncMdViewUi() {
 
 function applyMdViewMode(override?: MdViewMode) {
   if (!editorWrap) return;
-  const mode = override ?? (isMarkdownLang(langSelect?.value) ? mdViewMode : "edit");
+  let mode = override ?? (isMarkdownLang(langSelect?.value) ? mdViewMode : "edit");
+  // On a phone a side-by-side preview leaves both panes unreadably narrow, so
+  // the stored preference is kept but "分栏" is presented as the preview pane.
+  if (mode === "split" && compactMq.matches) mode = "preview";
   editorWrap.classList.remove("is-edit", "is-preview", "is-split");
   editorWrap.classList.add(`is-${mode}`);
   // Request a layout pass so CodeMirror can resize after the pane toggles.
@@ -534,6 +608,7 @@ function setEnabled(enabled: boolean) {
   if (kindSelect) kindSelect.disabled = !enabled;
   if (langSelect) langSelect.disabled = !enabled;
   if (saveBtn) saveBtn.disabled = !enabled;
+  if (saveBtnMobile) saveBtnMobile.disabled = !enabled;
   if (statusHost) statusHost.classList.toggle("hidden", !enabled);
   groupPicker?.setDisabled(!enabled);
   tagEditor?.setDisabled(!enabled);
@@ -553,6 +628,73 @@ function syncFormatButton() {
   formatBtn.title = label
     ? `用 ${label} 格式化整个文档`
     : "当前语言没有可用的格式化器";
+}
+
+/**
+ * Bottom sheet holding the actions that no longer fit in the phone toolbar.
+ * Buttons are moved (not cloned) into the sheet, so their existing handlers and
+ * enabled/disabled state keep working; `close` puts each one back where it was.
+ */
+function openMoreSheet() {
+  if (!shellEl) return;
+  const actionsHost = shellEl.querySelector<HTMLElement>(".topbar-actions");
+  if (!actionsHost) return;
+
+  const items: { node: HTMLElement; parent: Node; index: number }[] = [];
+  const take = (node: HTMLElement | null) => {
+    if (!node || !node.parentNode) return;
+    const parent = node.parentNode;
+    items.push({ node, parent, index: Array.prototype.indexOf.call(parent.childNodes, node) });
+    node.classList.add("sheet-item");
+  };
+  take(downloadBtn);
+  take(shareBtn);
+  take(revBtn);
+  take(formatBtn);
+  take(deleteBtn);
+  take(logoutBtn);
+  const rows = items.map((item) => item.node);
+
+  const backdrop = el("div", { class: "sheet-backdrop" });
+  const panel = el("div", {
+    class: "action-sheet",
+    role: "dialog",
+    ariaLabel: "更多操作",
+    onclick: (event: MouseEvent) => event.stopPropagation(),
+  }, [
+    el("div", { class: "sheet-handle" }),
+    el("div", { class: "sheet-title" }, ["更多操作"]),
+    ...rows,
+  ]);
+
+  const onKey = (event: KeyboardEvent) => {
+    if (event.key === "Escape") close();
+  };
+  // Close after the row's own handler has run: the handlers open dialogs through
+  // `await confirmDialog(...)`, and detaching the button first would swallow the
+  // click the user made.
+  const onRowClick = () => setTimeout(close, 0);
+  function close() {
+    document.removeEventListener("keydown", onKey);
+    for (const node of rows) {
+      node.removeEventListener("click", onRowClick, true);
+      node.classList.remove("sheet-item");
+    }
+    // Re-insert by recorded index rather than by saved sibling: the siblings were
+    // themselves moved into the sheet, so a saved `nextSibling` may not be a
+    // child of the original parent any more.
+    const restored = [...items].sort((a, b) => a.index - b.index);
+    for (const item of restored) {
+      const reference = item.parent.childNodes[item.index] ?? null;
+      item.parent.insertBefore(item.node, reference);
+    }
+    backdrop.remove();
+    panel.remove();
+  }
+  backdrop.addEventListener("click", close);
+  document.addEventListener("keydown", onKey);
+  for (const node of rows) node.addEventListener("click", onRowClick, true);
+  document.body.append(backdrop, panel);
 }
 
 function setKindOptions(select: HTMLSelectElement, kind: ItemKind) {
@@ -786,7 +928,11 @@ function renderStatus() {
     error: { cls: "error", text: state.statusText || "保存失败" },
   };
   const info = map[state.saveState];
-  statusHost.replaceChildren(el("span", { class: `dot ${info.cls}` }), el("span", {}, [info.text]));
+  statusHost.replaceChildren(
+    el("span", { class: `dot ${info.cls}` }),
+    el("span", { class: "status-text" }, [info.text]),
+  );
+  statusHost.title = info.text;
 }
 
 function markDirty() {
@@ -915,6 +1061,7 @@ function disposeEditor() {
 }
 
 async function selectItem(slug: string, initial = false) {
+  if (!initial) closeNav();
   if (!initial && hasUnsavedChanges() && state.active) {
     const ok = await confirmDialog("放弃未保存的修改？", "当前条目有未保存的更改，切换后将丢失。");
     if (!ok) return;
@@ -970,6 +1117,7 @@ async function createNew() {
   renderTagFilter();
   titleInput?.focus();
   renderList();
+  closeNav();
 }
 
 async function save(): Promise<boolean> {
@@ -1298,6 +1446,21 @@ window.addEventListener("beforeunload", (event) => {
 
 onThemeChange((resolved) => {
   editor?.setTheme(resolved);
+});
+
+// Crossing the phone breakpoint changes whether "分栏" is honoured and whether
+// the drawer layout applies, so re-resolve both when it flips.
+compactMq.addEventListener("change", () => {
+  if (!compactMq.matches) closeNav();
+  renderViewModeToggle();
+  syncMdViewUi();
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && shellEl?.classList.contains("nav-open")) {
+    closeNav();
+    navToggleBtn?.focus();
+  }
 });
 
 if (!getToken()) {
