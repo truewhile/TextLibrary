@@ -191,7 +191,8 @@ export function createEditor(
   onChange: () => void,
 ): EditorHandle {
   const theme = initial.theme ?? "dark";
-  const wrap = initial.wrap ?? true;
+  // 默认横滑：不开启 lineWrapping，超长行溢出到横向滚动条。
+  const wrap = initial.wrap ?? false;
   const state = EditorState.create({
     doc: initial.content,
     extensions: [
@@ -268,7 +269,7 @@ export function readOnlyExtensions(
   kind: ItemKind,
   lang: string,
   theme: ResolvedTheme,
-  wrap = true,
+  wrap = false,
 ): readonly Extension[] {
   return [
     lineNumbers(),

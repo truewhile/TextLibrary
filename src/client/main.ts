@@ -25,12 +25,14 @@ const MD_VIEW_STORAGE_KEY = "textlibrary.mdViewMode";
 const WRAP_STORAGE_KEY = "textlibrary.wrapMode";
 const SIDEBAR_STORAGE_KEY = "textlibrary.sidebarCollapsed";
 
-/** `wrap` soft-wraps long lines; `scroll` lets them overflow and pans at the bottom. */
+/**
+ * `scroll`（默认）让超长行溢出到横向滚动条；`wrap` 软换行。
+ */
 type WrapMode = "wrap" | "scroll";
 
 const WRAP_MODES: { id: WrapMode; label: string; title: string }[] = [
   { id: "wrap", label: "换行", title: "超长行自动换行，全部内容一眼可见" },
-  { id: "scroll", label: "横滑", title: "超长行不换行，溢出部分用底部横向滚动条查看" },
+  { id: "scroll", label: "横滑", title: "超长行不换行，溢出部分用底部横向滚动条查看（默认）" },
 ];
 
 initTheme();
@@ -181,7 +183,8 @@ function syncNavToggle() {
 
 function loadWrapMode(): WrapMode {
   const saved = localStorage.getItem(WRAP_STORAGE_KEY);
-  return saved === "scroll" ? "scroll" : "wrap";
+  // 横滑是默认：超长行不换行，靠底部横向滚动条查看。
+  return saved === "wrap" ? "wrap" : "scroll";
 }
 
 function saveWrapMode(mode: WrapMode) {

@@ -26,7 +26,7 @@ export type DiffSpec = {
  * stays out of the initial chunk and the common edit path pays nothing for it.
  */
 export function mountDiff(parent: HTMLElement, spec: DiffSpec): () => void {
-  const extensions = readOnlyExtensions(spec.kind, spec.lang, spec.theme, spec.wrap ?? true);
+  const extensions = readOnlyExtensions(spec.kind, spec.lang, spec.theme, spec.wrap ?? false);
 
   if (spec.layout === "split") {
     const view = new MergeView({
