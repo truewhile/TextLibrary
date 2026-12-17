@@ -35,14 +35,17 @@ export function fullShareUrl(share: { path: string; protected: boolean }): strin
   return url.toString();
 }
 
-export function openShareDialog(share: { slug: string; title: string; size: number }) {
+export function openShareDialog(
+  share: { slug: string; title: string; size: number },
+  onChange?: () => void,
+) {
   const body = el("div", { class: "share-body" }, [el("div", { class: "empty-hint" }, ["加载中…"])]);
 
   const backdrop = el("div", { class: "modal-backdrop" });
   const modal = el("div", { class: "modal share-modal" }, [
     el("div", { class: "modal-head" }, [`分享 · ${share.title || share.slug}`]),
     el("div", { class: "modal-desc" }, [
-      "分享链接是独立别名，公开可访问，不影响原有的 /d/ 链接。设置密码后，密码会拼在链接里一起发给对方。",
+      "创建分享链接后，该条目会被标记为「已分享」：/s/ 链接可公开下载，/d/ 链接在存在分享时也可下载；未分享的条目只有登录后才能通过 /d/ 下载。设置密码后，密码会拼在链接里一起发给对方。",
     ]),
     body,
   ]);
@@ -84,7 +87,7 @@ export function openShareDialog(share: { slug: string; title: string; size: numb
       el("div", { class: "share-group-title" }, ["内置下载链接"]),
       el("div", { class: "share-row" }, [
         el("div", { class: "share-row-main" }, [el("code", { class: "share-path" }, [`/d/${share.slug}`])]),
-        el("div", { class: "share-row-sub" }, ["始终可用，路径跟随标题生成的 slug"]),
+        el("div", { class: "share-row-sub" }, ["已登录或该条目存在分享链接时可下载；路径跟随 slug"]),
         el("div", { class: "share-row-actions" }, [
           copyBtn,
           el("a", { class: "btn btn-sm btn-ghost", href: url, target: "_blank", rel: "noreferrer" }, ["打开"]),
@@ -133,6 +136,7 @@ export function openShareDialog(share: { slug: string; title: string; size: numb
           rememberPassword(item.path, "");
           toast("分享链接已删除", "ok");
           await refresh();
+          onChange?.();
         } catch (error) {
           toast("删除失败：" + (error as Error).message, "err");
         }
@@ -235,6 +239,7 @@ export function openShareDialog(share: { slug: string; title: string; size: numb
         const ok = await copyText(full);
         toast(ok ? "分享链接已创建并复制" : `分享链接已创建：${full}`, "ok");
         await refresh();
+        onChange?.();
       } catch (err) {
         const message = err instanceof ApiError ? err.message : (err as Error).message;
         showError(message);

@@ -24,7 +24,20 @@ import {
   setThemePreference,
   type ThemePreference,
 } from "./theme";
-import { looksBinary, planUploads, type UploadPlan } from "./upload";
+import {
+  DEFAULT_MAX_UPLOAD_BYTES,
+  binaryMimeFor,
+  looksBinary,
+  planUploads,
+  type UploadPlan,
+} from "./upload";
+import {
+  EXCEL_MIME,
+  WORD_MIME,
+  binaryKindLabel,
+  mountBinaryViewer,
+  type BinaryViewerHandle,
+} from "./binary-view";
 
 const DOC_LANGS = ["markdown", "text", "json", "yaml"];
 const SCRIPT_LANGS = ["javascript", "typescript", "shell", "python", "powershell", "text"];
@@ -63,6 +76,8 @@ type AppState = {
   loading: boolean;
   truncated: boolean;
   listLimit: number;
+  /** Body cap advertised by the Worker (MAX_BODY), used by the upload planner. */
+  maxBody: number;
 };
 
 const state: AppState = {
@@ -78,11 +93,13 @@ const state: AppState = {
   loading: false,
   truncated: false,
   listLimit: 5000,
+  maxBody: DEFAULT_MAX_UPLOAD_BYTES,
 };
 
 const root = document.querySelector<HTMLDivElement>("#app")!;
 
 let editor: EditorHandle | null = null;
+let binaryViewer: BinaryViewerHandle | null = null;
 let listHost: HTMLElement | null = null;
 let titleInput: HTMLInputElement | null = null;
 let kindSelect: HTMLSelectElement | null = null;
@@ -269,9 +286,10 @@ function slugify(title: string): string {
     .replace(/[\\/:*?"<>|%\s]+/g, "-")
     .replace(/[^\p{L}\p{N}._-]/gu, "")
     .replace(/-{2,}/g, "-")
-    .replace(/^[-._]+|[-._]+$/g, "")
+    .replace(/^[-_]+|[-_]+$/g, "")
     .slice(0, 64);
-  return /^[\p{L}\p{N}]/u.test(cleaned) ? cleaned : "";
+  if (!cleaned || cleaned === "." || cleaned === ".." || cleaned.endsWith(".")) return "";
+  return /[\p{L}\p{N}]/u.test(cleaned) ? cleaned : "";
 }
 
 function currentValue(): string {
@@ -337,7 +355,7 @@ function renderGate(message?: string) {
         message ? el("div", { class: "modal-error", style: "margin:14px 0 0" }, [message]) : null,
         el("div", { class: "gate-hint" }, [
           "令牌保存在本机 localStorage，仅随请求头发送到本 Worker。",
-          "公开的下载链接 /d/<slug> 不需要令牌。",
+          "未分享的条目只有登录后才能通过 /d/<slug> 下载；创建分享后 /s/ 链接公开可访问。",
         ]),
       ]),
     ]),
@@ -445,6 +463,8 @@ function renderShell() {
     class: "btn btn-ghost topbar-secondary",
     title: "清除本机令牌",
     onclick: () => {
+      // Drop the /d + /v session cookie along with the local token.
+      void api.logout().catch(() => {});
       setToken("");
       renderGate();
     },
@@ -526,11 +546,7 @@ function renderShell() {
       ]),
       el("div", { class: "theme-toggle-row" }, [createThemeToggle()]),
       el("div", { class: "sidebar-tools" }, [
-        el("button", {
-          class: "btn btn-primary btn-sm",
-          style: "height:30px",
-          onclick: () => void createNew(),
-        }, ["+ 新建"]),
+        createNewControl(),
         createUploadControl(),
         searchInput,
       ]),
@@ -675,11 +691,17 @@ function refreshPreview() {
 }
 
 function setEnabled(enabled: boolean) {
-  if (titleInput) titleInput.disabled = !enabled;
-  if (kindSelect) kindSelect.disabled = !enabled;
-  if (langSelect) langSelect.disabled = !enabled;
-  if (saveBtn) saveBtn.disabled = !enabled;
-  if (saveBtnMobile) saveBtnMobile.disabled = !enabled;
+  // Binary items are edited by their own viewer (or not at all), so the text
+  // toolbar stays read-only for them. Group and tags are plain metadata and
+  // stay editable for every kind; the topbar save button persists them along
+  // with the viewer's payload (or metadata-only for non-editable binaries).
+  const textEditable = enabled && !state.active?.binary;
+  if (titleInput) titleInput.disabled = !textEditable;
+  if (kindSelect) kindSelect.disabled = !textEditable;
+  if (langSelect) langSelect.disabled = !textEditable;
+  const canSave = enabled && (!state.active?.binary || binaryViewer !== null);
+  if (saveBtn) saveBtn.disabled = !canSave;
+  if (saveBtnMobile) saveBtnMobile.disabled = !canSave;
   if (statusHost) statusHost.classList.toggle("hidden", !enabled);
   groupPicker?.setDisabled(!enabled);
   tagEditor?.setDisabled(!enabled);
@@ -849,18 +871,31 @@ function renderItemNode(item: ItemMeta, inGroup: boolean): HTMLElement {
 
   const node = el("div", { class: `item${isActive ? " active" : ""}${inGroup ? " nested" : ""}` }, [
     el("div", { class: "item-name", title: item.slug }, [item.title || item.slug]),
-    el("span", { class: `item-tag ${item.kind}` }, [item.kind === "doc" ? "文档" : "脚本"]),
+    el("span", { class: `item-tag ${item.binary ? "binary" : item.kind}` }, [
+      item.binary ? binaryKindLabel(item.mime) : item.kind === "doc" ? "文档" : "脚本",
+    ]),
     el("div", { class: "item-meta" }, [
       el("span", { class: "item-slug", title: item.slug }, [item.slug]),
       el("span", {}, ["·"]),
       el("span", {}, [timeAgo(item.updatedAt)]),
       el("span", {}, ["·"]),
       el("span", {}, [formatBytes(item.size)]),
+      item.shareCount > 0 ? el("span", { class: "item-shared", title: `已创建 ${item.shareCount} 个分享链接` }, ["已分享"]) : null,
     ]),
     tags,
   ]);
   node.addEventListener("click", () => void selectItem(item.slug));
   return node;
+}
+
+/** Merge a save/upload response into the sidebar list without dropping share markers. */
+function upsertItem(meta: ItemMeta): ItemMeta {
+  const prev = state.items.find((item) => item.slug === meta.slug);
+  const next: ItemMeta = { ...meta, shareCount: meta.shareCount ?? prev?.shareCount ?? 0 };
+  state.items = prev
+    ? state.items.map((item) => (item.slug === meta.slug ? next : item))
+    : [next, ...state.items];
+  return next;
 }
 
 function renderSectionHeader(section: GroupSection): HTMLElement {
@@ -1024,7 +1059,28 @@ function openShareDialog() {
     toast("请先保存条目，再创建分享链接");
     return;
   }
-  showShareDialog({ slug: active.slug, title: active.title, size: active.size });
+  showShareDialog(
+    { slug: active.slug, title: active.title, size: active.size },
+    () => void refreshShareMarks(),
+  );
+}
+
+/** After a share link is created or removed, refresh the "已分享" markers. */
+async function refreshShareMarks() {
+  try {
+    const { items, truncated, limit, maxBody } = await api.list();
+    state.items = items;
+    state.truncated = truncated;
+    state.listLimit = limit;
+    state.maxBody = maxBody;
+    if (state.active && !state.draft) {
+      const current = items.find((item) => item.slug === state.active!.slug);
+      if (current) state.active = { ...state.active, shareCount: current.shareCount };
+    }
+    renderList();
+  } catch {
+    // A stale marker is not worth interrupting the share flow for.
+  }
 }
 
 /* ------------------------------- groups ---------------------------------- */
@@ -1056,10 +1112,11 @@ async function renameGroup(from: string) {
 
   try {
     const { moved } = await api.renameGroup(from, parsed.value);
-    const { items, truncated, limit } = await api.list();
+    const { items, truncated, limit, maxBody } = await api.list();
     state.items = items;
     state.truncated = truncated;
     state.listLimit = limit;
+    state.maxBody = maxBody;
     state.collapsedGroups.delete(from);
     if (state.active && !state.draft) {
       const refreshed = items.find((item) => item.slug === state.active!.slug);
@@ -1084,10 +1141,11 @@ async function boot() {
   state.loading = true;
   renderShell();
   try {
-    const { items, truncated, limit } = await api.list();
+    const { items, truncated, limit, maxBody } = await api.list();
     state.items = items;
     state.truncated = truncated;
     state.listLimit = limit;
+    state.maxBody = maxBody;
     state.loading = false;
     renderTagFilter();
     renderList();
@@ -1129,6 +1187,8 @@ function createEditorFor(content: string, kind: ItemKind, lang: string) {
 function disposeEditor() {
   editor?.destroy();
   editor = null;
+  binaryViewer?.dispose();
+  binaryViewer = null;
 }
 
 async function selectItem(slug: string, initial = false) {
@@ -1149,10 +1209,32 @@ async function selectItem(slug: string, initial = false) {
     state.draft = false;
     state.saveState = "clean";
     setEnabled(true);
-    setKindOptions(kindSelect!, item.kind);
-    langSelect!.replaceChildren(...langsFor(item.kind).map((l) => el("option", { value: l }, [l])));
-    langSelect!.value = item.lang;
-    createEditorFor(item.content, item.kind, item.lang);
+    if (item.binary) {
+      kindSelect!.replaceChildren(el("option", { value: "doc" }, ["文件"]));
+      kindSelect!.value = "doc";
+      langSelect!.replaceChildren(el("option", { value: "binary" }, ["binary"]));
+      langSelect!.value = "binary";
+      disposeEditor();
+      binaryViewer = mountBinaryViewer({
+        host,
+        item,
+        onSaved: (meta) => {
+          state.active = { ...state.active!, ...meta };
+          upsertItem(meta);
+          syncTopbar();
+          renderTagFilter();
+          renderList();
+        },
+        onDirty: () => markDirty(),
+        onReady: () => setEnabled(true),
+      });
+      setEnabled(true);
+    } else {
+      setKindOptions(kindSelect!, item.kind);
+      langSelect!.replaceChildren(...langsFor(item.kind).map((l) => el("option", { value: l }, [l])));
+      langSelect!.value = item.lang;
+      createEditorFor(item.content, item.kind, item.lang);
+    }
     syncTopbar();
     renderTagFilter();
     renderList();
@@ -1176,7 +1258,7 @@ async function createNew() {
   disposeEditor();
   host.replaceChildren();
 
-  state.active = { slug: "", title: "", kind: "doc", lang: "markdown", group: "", tags: [], createdAt: "", updatedAt: "", size: 0, etag: "" };
+  state.active = { slug: "", title: "", kind: "doc", lang: "markdown", group: "", tags: [], createdAt: "", updatedAt: "", size: 0, etag: "", shareCount: 0 };
   state.draft = true;
   state.saveState = "dirty";
   setEnabled(true);
@@ -1191,10 +1273,149 @@ async function createNew() {
   closeNav();
 }
 
-/* --------------------------------- upload -------------------------------- */
+/* --------------------------- new document menu --------------------------- */
 
-const UPLOAD_ACCEPT =
-  ".md,.markdown,.txt,.json,.yml,.yaml,.js,.mjs,.cjs,.ts,.sh,.bash,.py,.ps1,text/plain,text/markdown,application/json";
+function createNewControl(): HTMLElement {
+  const wrap = el("div", { class: "upload-wrap" });
+  const button = el(
+    "button",
+    {
+      type: "button",
+      class: "btn btn-primary btn-sm",
+      style: "height:30px",
+      title: "新建文本、Word 或 Excel",
+    },
+    ["+ 新建"],
+  );
+
+  const menu = el("div", { class: "upload-menu" }, [
+    el(
+      "button",
+      {
+        type: "button",
+        class: "upload-menu-item",
+        onclick: () => {
+          closeMenu();
+          void createNew();
+        },
+      },
+      ["文本文档"],
+    ),
+    el(
+      "button",
+      {
+        type: "button",
+        class: "upload-menu-item",
+        onclick: () => {
+          closeMenu();
+          void createNewBinary("word");
+        },
+      },
+      ["Word 文档"],
+    ),
+    el(
+      "button",
+      {
+        type: "button",
+        class: "upload-menu-item",
+        onclick: () => {
+          closeMenu();
+          void createNewBinary("excel");
+        },
+      },
+      ["Excel 表格"],
+    ),
+  ]);
+  menu.hidden = true;
+
+  const closeMenu = () => {
+    menu.hidden = true;
+    button.setAttribute("aria-expanded", "false");
+  };
+
+  button.setAttribute("aria-haspopup", "menu");
+  button.setAttribute("aria-expanded", "false");
+  button.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const open = menu.hidden;
+    menu.hidden = !open;
+    button.setAttribute("aria-expanded", open ? "true" : "false");
+  });
+
+  document.addEventListener("click", (event: MouseEvent) => {
+    if (!wrap.contains(event.target as Node)) closeMenu();
+  });
+
+  wrap.append(button, menu);
+  return wrap;
+}
+
+type BinaryCreate = "word" | "excel";
+
+/** Builds a slug like `标题.docx`, trimming to the Worker's 64-char slug limit. */
+function allocateBinarySlug(title: string, ext: string): string {
+  const suffix = `.${ext}`;
+  const base = (slugify(title) || `untitled-${Date.now().toString(36)}`).slice(0, 64 - suffix.length);
+  const used = new Set(state.items.map((item) => item.slug));
+  let candidate = `${base}${suffix}`;
+  for (let i = 2; used.has(candidate); i++) {
+    const tail = `-${i}`;
+    candidate = `${base.slice(0, 64 - suffix.length - tail.length)}${tail}${suffix}`;
+  }
+  return candidate;
+}
+
+async function blankWordBlob(): Promise<Blob> {
+  const { Document, Packer, Paragraph, TextRun } = await import("docx");
+  const doc = new Document({
+    sections: [{ children: [new Paragraph({ children: [new TextRun("")] })] }],
+  });
+  return new Blob([await Packer.toBlob(doc)], { type: WORD_MIME });
+}
+
+async function blankExcelBlob(): Promise<Blob> {
+  const XLSX = await import("xlsx");
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([[""]]), "Sheet1");
+  const out = XLSX.write(wb, { bookType: "xlsx", type: "array" }) as ArrayBuffer;
+  return new Blob([out], { type: EXCEL_MIME });
+}
+
+async function createNewBinary(kind: BinaryCreate) {
+  if (hasUnsavedChanges() && state.active) {
+    const ok = await confirmDialog("放弃未保存的修改？", "当前条目有未保存的更改，新建后将丢失。");
+    if (!ok) return;
+    state.saveState = "clean";
+  }
+
+  const label = kind === "word" ? "Word 文档" : "Excel 表格";
+  const ext = kind === "word" ? "docx" : "xlsx";
+  const rawTitle = await promptDialog(
+    `新建 ${label}`,
+    "标题会用来生成文件名（自动加上扩展名）。",
+    "",
+    { label: "标题", confirmLabel: "创建", placeholder: "例如 季度报告", hint: `文件名形如 标题.${ext}` },
+  );
+  if (rawTitle === null) return;
+
+  const title = rawTitle.trim().replace(/\.(docx|xlsx)$/i, "").trim() || "未命名";
+  const slug = allocateBinarySlug(title, ext);
+
+  try {
+    toast(`正在创建 ${label}…`);
+    const blob = kind === "word" ? await blankWordBlob() : await blankExcelBlob();
+    const meta = await api.saveRaw(slug, blob, { title, group: "", tags: [] });
+    upsertItem(meta);
+    renderTagFilter();
+    renderList();
+    await selectItem(meta.slug);
+    toast(`已创建 ${label}「${title}」`, "ok");
+  } catch (error) {
+    toast("创建失败：" + (error as Error).message, "err");
+  }
+}
+
+/* --------------------------------- upload -------------------------------- */
 
 let uploading = false;
 
@@ -1242,12 +1463,13 @@ function createUploadControl(): HTMLElement {
   const fileInput = el("input", {
     type: "file",
     multiple: true,
-    accept: UPLOAD_ACCEPT,
     class: "upload-input",
     onchange: () => {
-      const list = fileInput.files;
+      // FileList is live: snapshot it before resetting the input, otherwise
+      // clearing `value` empties the list we are about to upload.
+      const list = Array.from(fileInput.files ?? []);
       fileInput.value = "";
-      if (list?.length) void runUpload(list);
+      if (list.length) void runUpload(list);
     },
   });
 
@@ -1255,9 +1477,9 @@ function createUploadControl(): HTMLElement {
     type: "file",
     class: "upload-input",
     onchange: () => {
-      const list = folderInput.files;
+      const list = Array.from(folderInput.files ?? []);
       folderInput.value = "";
-      if (list?.length) void runUpload(list);
+      if (list.length) void runUpload(list);
     },
   });
   folderInput.multiple = true;
@@ -1291,13 +1513,17 @@ function createUploadControl(): HTMLElement {
   return wrap;
 }
 
-async function runUpload(fileList: FileList) {
+async function runUpload(fileList: Iterable<File>) {
   if (uploading) {
     toast("正在上传，请稍候");
     return;
   }
 
-  const { plans, skipped } = planUploads(fileList, state.items.map((item) => item.slug));
+  const { plans, skipped } = planUploads(
+    fileList,
+    state.items.map((item) => item.slug),
+    state.maxBody,
+  );
   if (!plans.length) {
     const reason = skipped[0] ? `：${skipped[0].reason}` : "";
     toast(`没有可上传的文件${reason}`, "err");
@@ -1348,9 +1574,23 @@ async function runUpload(fileList: FileList) {
 }
 
 async function uploadOne(plan: UploadPlan) {
+  if (plan.binary) {
+    const blob = plan.file.type ? plan.file : new Blob([plan.file], { type: plan.mime });
+    const meta = await api.saveRaw(plan.slug, blob, { title: plan.title, group: plan.group, tags: [] });
+    upsertItem(meta);
+    return;
+  }
   const content = await plan.file.text();
   if (looksBinary(content)) {
-    throw new Error("疑似二进制文件");
+    // Unknown extension with binary content: keep the original bytes as a raw item.
+    const mime = binaryMimeFor(plan.slug) ?? plan.file.type ?? "application/octet-stream";
+    const meta = await api.saveRaw(plan.slug, new Blob([plan.file], { type: mime }), {
+      title: plan.title,
+      group: plan.group,
+      tags: [],
+    });
+    upsertItem(meta);
+    return;
   }
   const meta = await api.save(plan.slug, {
     content,
@@ -1360,12 +1600,58 @@ async function uploadOne(plan: UploadPlan) {
     group: plan.group,
     tags: [],
   });
-  const existed = state.items.some((item) => item.slug === meta.slug);
-  if (existed) state.items = state.items.map((item) => (item.slug === meta.slug ? meta : item));
-  else state.items = [meta, ...state.items];
+  upsertItem(meta);
 }
 
 async function save(): Promise<boolean> {
+  if (state.active?.binary) {
+    const active = state.active;
+    const title = titleInput?.value.trim() || active.title;
+    const groupInput = normalizeGroup(groupPicker?.getValue() ?? "");
+    const tags = tagEditor?.getTags() ?? [];
+    if (!groupInput.ok) {
+      toast(groupInput.error, "err");
+      groupPicker?.root.querySelector("input")?.focus();
+      return false;
+    }
+    state.saveState = "saving";
+    renderStatus();
+    let ok = false;
+    if (binaryViewer?.save) {
+      ok = await binaryViewer.save({ title, group: groupInput.value, tags });
+    } else {
+      try {
+        const meta = await api.updateMeta(active.slug, {
+          title,
+          group: groupInput.value,
+          tags,
+          etag: active.etag,
+        });
+        state.active = { ...active, ...meta };
+        upsertItem(meta);
+        syncTopbar();
+        renderTagFilter();
+        renderList();
+        toast("已保存", "ok");
+        ok = true;
+      } catch (error) {
+        toast("保存失败：" + (error as Error).message, "err");
+        ok = false;
+      }
+    }
+    if (ok) {
+      state.saveState = "clean";
+      state.statusText = "";
+      if (state.active) document.title = `${state.active.title} · TextLibrary`;
+      renderStatus();
+      renderList();
+    } else {
+      state.saveState = "error";
+      state.statusText = "保存失败";
+      renderStatus();
+    }
+    return ok;
+  }
   const title = titleInput?.value.trim() ?? "";
   const kind = (kindSelect?.value as ItemKind) ?? "doc";
   const lang = langSelect?.value ?? "markdown";
@@ -1399,11 +1685,7 @@ async function save(): Promise<boolean> {
       etag: state.draft ? undefined : state.active!.etag,
     });
 
-    const existed = state.items.some((item) => item.slug === meta.slug);
-    if (existed) state.items = state.items.map((item) => (item.slug === meta.slug ? meta : item));
-    else state.items = [meta, ...state.items];
-
-    state.active = meta;
+    state.active = upsertItem(meta);
     state.draft = false;
     state.saveState = "clean";
     state.statusText = "";
@@ -1676,7 +1958,7 @@ document.addEventListener("keydown", (event) => {
   const mod = event.metaKey || event.ctrlKey;
   if (mod && event.key.toLowerCase() === "s") {
     event.preventDefault();
-    if (editor && !saveBtn?.disabled) void save();
+  if ((editor || binaryViewer) && !saveBtn?.disabled) void save();
   }
 });
 

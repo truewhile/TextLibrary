@@ -5,9 +5,10 @@ import {
 } from "../shared/taxonomy";
 import type { ItemKind } from "./api";
 
-/** Default body cap mirrors the Worker default so oversized files fail locally. */
+/** Default body cap mirrors the Worker default; the live value comes from /api/items. */
 export const DEFAULT_MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 
+/** Only OS junk is skipped now: every other file is accepted as long as it fits the body cap. */
 const SKIP_NAMES = new Set([
   ".ds_store",
   "thumbs.db",
@@ -32,6 +33,37 @@ const EXT_META: Record<string, { kind: ItemKind; lang: string }> = {
   ps1: { kind: "script", lang: "powershell" },
 };
 
+/** Anything without a known extension is stored as plain text and opens in text mode. */
+const FALLBACK_META: { kind: ItemKind; lang: string } = { kind: "doc", lang: "text" };
+
+/**
+ * Extensions stored as raw bytes instead of text. Unknown types still take the
+ * text path first, which falls back to a raw upload when the bytes look binary.
+ */
+export const BINARY_EXT_MIME: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  svg: "image/svg+xml",
+  bmp: "image/bmp",
+  ico: "image/x-icon",
+  avif: "image/avif",
+  pdf: "application/pdf",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  doc: "application/msword",
+  xls: "application/vnd.ms-excel",
+  zip: "application/zip",
+  gz: "application/gzip",
+};
+
+export function binaryMimeFor(filename: string): string | null {
+  return BINARY_EXT_MIME[extOf(filename)] ?? null;
+}
+
 export type UploadPlan = {
   file: File;
   slug: string;
@@ -39,6 +71,8 @@ export type UploadPlan = {
   kind: ItemKind;
   lang: string;
   group: string;
+  binary: boolean;
+  mime: string;
 };
 
 export type UploadSkip = {
@@ -61,7 +95,11 @@ function baseName(path: string): string {
   return parts[parts.length - 1] || path;
 }
 
-/** Same slug rules as the editor title→slug path, kept local so upload stays independent. */
+/**
+ * Same slug rules as the editor title→slug path, kept local so upload stays
+ * independent. Leading dots are kept so `.env` / `.npmrc` style files keep
+ * their name instead of turning into `env`.
+ */
 export function slugifyName(name: string): string {
   const cleaned = name
     .trim()
@@ -69,9 +107,10 @@ export function slugifyName(name: string): string {
     .replace(/[\\/:*?"<>|%\s]+/g, "-")
     .replace(/[^\p{L}\p{N}._-]/gu, "")
     .replace(/-{2,}/g, "-")
-    .replace(/^[-._]+|[-._]+$/g, "")
+    .replace(/^[-_]+|[-_]+$/g, "")
     .slice(0, 64);
-  return /^[\p{L}\p{N}]/u.test(cleaned) ? cleaned : "";
+  if (!cleaned || cleaned === "." || cleaned === ".." || cleaned.endsWith(".")) return "";
+  return /[\p{L}\p{N}]/u.test(cleaned) ? cleaned : "";
 }
 
 function sanitizeSegment(raw: string): string {
@@ -99,22 +138,22 @@ export function groupFromRelativePath(relativePath: string): string {
   return parsed.ok ? parsed.value : "";
 }
 
-export function inferKindLang(filename: string): { kind: ItemKind; lang: string } | null {
-  const meta = EXT_META[extOf(filename)];
-  return meta ?? null;
+export function inferKindLang(filename: string): { kind: ItemKind; lang: string } {
+  return EXT_META[extOf(filename)] ?? FALLBACK_META;
 }
 
-function shouldSkipFile(file: File): string | null {
+function formatLimit(bytes: number): string {
+  if (bytes % (1024 * 1024) === 0) return `${bytes / (1024 * 1024)} MiB`;
+  if (bytes % 1024 === 0) return `${bytes / 1024} KiB`;
+  return `${bytes} 字节`;
+}
+
+function shouldSkipFile(file: File, maxBytes: number): string | null {
   const name = baseName(file.name);
   const lower = name.toLowerCase();
   if (!name || name === "." || name === "..") return "无效文件名";
-  if (lower.startsWith(".")) return "跳过隐藏文件";
   if (SKIP_NAMES.has(lower)) return "跳过系统文件";
-  if (file.size <= 0) return "空文件";
-  if (file.size > DEFAULT_MAX_UPLOAD_BYTES) {
-    return `超过 ${Math.round(DEFAULT_MAX_UPLOAD_BYTES / (1024 * 1024))} MiB 限制`;
-  }
-  if (!inferKindLang(name)) return "暂不支持该类型";
+  if (file.size > maxBytes) return `超过 ${formatLimit(maxBytes)} 限制`;
   return null;
 }
 
@@ -141,7 +180,11 @@ function allocateSlug(preferred: string, used: Set<string>): string {
  * Turn a FileList into create-ready plans. Folder picks carry a relative path
  * so each file lands under the matching group tree; loose files stay ungrouped.
  */
-export function planUploads(files: Iterable<File>, existingSlugs: Iterable<string>): PlannedUploads {
+export function planUploads(
+  files: Iterable<File>,
+  existingSlugs: Iterable<string>,
+  maxBytes: number = DEFAULT_MAX_UPLOAD_BYTES,
+): PlannedUploads {
   const used = new Set(existingSlugs);
   const plans: UploadPlan[] = [];
   const skipped: UploadSkip[] = [];
@@ -149,14 +192,17 @@ export function planUploads(files: Iterable<File>, existingSlugs: Iterable<strin
   for (const file of files) {
     const relative = (file.webkitRelativePath || file.name).replace(/\\/g, "/");
     const display = relative || file.name;
-    const skip = shouldSkipFile(file);
+    const skip = shouldSkipFile(file, maxBytes);
     if (skip) {
       skipped.push({ name: display, reason: skip });
       continue;
     }
 
     const filename = baseName(relative);
-    const inferred = inferKindLang(filename)!;
+    const binaryMime = binaryMimeFor(filename);
+    const inferred = binaryMime
+      ? { kind: "doc" as ItemKind, lang: "binary" }
+      : inferKindLang(filename);
     const title = filename.replace(/\.[^.]+$/, "") || filename;
     const group = groupFromRelativePath(relative);
     const slug = allocateSlug(slugifyName(filename) || slugifyName(title), used);
@@ -168,6 +214,8 @@ export function planUploads(files: Iterable<File>, existingSlugs: Iterable<strin
       kind: inferred.kind,
       lang: inferred.lang,
       group,
+      binary: Boolean(binaryMime),
+      mime: binaryMime ?? "",
     });
   }
 

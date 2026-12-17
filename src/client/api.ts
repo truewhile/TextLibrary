@@ -11,6 +11,12 @@ export type ItemMeta = {
   updatedAt: string;
   size: number;
   etag: string;
+  /** Number of /s/ share links pointing at this item; 0 means not shared. */
+  shareCount: number;
+  /** True for items stored as raw bytes (images, PDF, Office files, …). */
+  binary?: boolean;
+  /** Content type of a binary item. */
+  mime?: string;
 };
 
 export type Item = ItemMeta & { content: string };
@@ -57,7 +63,7 @@ export function setToken(token: string): void {
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set("authorization", `Bearer ${getToken()}`);
-  if (init.body) headers.set("content-type", "application/json");
+  if (init.body && !headers.has("content-type")) headers.set("content-type", "application/json");
 
   const res = await fetch(path, { ...init, headers });
   const text = await res.text();
@@ -77,7 +83,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export const api = {
   ping: () => request<{ ok: boolean }>("/api/ping"),
-  list: () => request<{ items: ItemMeta[]; truncated: boolean; limit: number }>("/api/items"),
+  logout: () => request<{ ok: boolean }>("/api/logout", { method: "POST" }),
+  list: () =>
+    request<{ items: ItemMeta[]; truncated: boolean; limit: number; maxBody: number }>("/api/items"),
   get: (slug: string) => request<Item>(`/api/items/${encodeURIComponent(slug)}`),
   save: (
     slug: string,
@@ -93,6 +101,33 @@ export const api = {
   ) =>
     request<ItemMeta>(`/api/items/${encodeURIComponent(slug)}`, {
       method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  /** Raw (binary) upload: body is the file itself, metadata rides in the query string. */
+  saveRaw: (
+    slug: string,
+    body: Blob,
+    meta: { title: string; group?: string; tags?: string[]; etag?: string },
+  ) => {
+    const query = new URLSearchParams();
+    query.set("title", meta.title);
+    // Always send group/tags so an explicit empty value clears the old one.
+    query.set("group", meta.group ?? "");
+    query.set("tags", (meta.tags ?? []).join(","));
+    if (meta.etag) query.set("etag", meta.etag);
+    return request<ItemMeta>(`/api/raw/${encodeURIComponent(slug)}?${query}`, {
+      method: "PUT",
+      body,
+      headers: { "content-type": body.type || "application/octet-stream" },
+    });
+  },
+  /** Metadata-only update (group / tags / title) for existing items. */
+  updateMeta: (
+    slug: string,
+    body: { title?: string; group?: string; tags?: string[]; etag?: string },
+  ) =>
+    request<ItemMeta>(`/api/items/${encodeURIComponent(slug)}`, {
+      method: "PATCH",
       body: JSON.stringify(body),
     }),
   remove: (slug: string) =>
