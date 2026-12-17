@@ -873,23 +873,23 @@ function renderSectionHeader(section: GroupSection): HTMLElement {
     el("span", { class: "group-count" }, [String(section.total)]),
   ]);
 
-  if (!section.path) return header;
-
-  const actions = el("span", { class: "group-actions" }, [
-    (() => {
-      const rename = el("button", {
-        class: "icon-btn",
-        title: `重命名分组 ${section.path}`,
-        onclick: (event: MouseEvent) => {
-          event.stopPropagation();
-          void renameGroup(section.path);
-        },
-      }, ["✎"]);
-      rename.setAttribute("aria-label", `重命名分组 ${section.path}`);
-      return rename;
-    })(),
-  ]);
-  header.append(actions);
+  if (section.path) {
+    const actions = el("span", { class: "group-actions" }, [
+      (() => {
+        const rename = el("button", {
+          class: "icon-btn",
+          title: `重命名分组 ${section.path}`,
+          onclick: (event: MouseEvent) => {
+            event.stopPropagation();
+            void renameGroup(section.path);
+          },
+        }, ["✎"]);
+        rename.setAttribute("aria-label", `重命名分组 ${section.path}`);
+        return rename;
+      })(),
+    ]);
+    header.append(actions);
+  }
 
   header.addEventListener("click", () => toggleGroup(section.path));
   header.setAttribute("role", "button");
