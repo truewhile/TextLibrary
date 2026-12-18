@@ -4,8 +4,8 @@ import { createEditor, type EditorHandle } from "./editor";
 import { confirmDialog, el, formatBytes, formatClock, promptDialog, timeAgo, toast } from "./ui";
 import { createGroupPicker, createTagEditor, type GroupPickerHandle, type TagEditorHandle } from "./taxonomy-editor";
 import { allGroupPaths, buildSections, collectTags, filterItems, isSectionHidden, type GroupSection } from "./taxonomy-view";
-import { groupAncestors, normalizeGroup } from "../shared/taxonomy";
-import { openShareDialog as showShareDialog } from "./share-dialog";
+import { groupAncestors, normalizeGroup, parentGroup } from "../shared/taxonomy";
+import { openGroupShareDialog as showGroupShareDialog, openShareDialog as showShareDialog } from "./share-dialog";
 import {
   enhanceMarkdownCodeBlocks,
   isMarkdownLang,
@@ -73,6 +73,8 @@ type AppState = {
   search: string;
   selectedTags: Set<string>;
   collapsedGroups: Set<string>;
+  /** Persisted sidebar order for group paths; unlisted paths sort alphabetically after these. */
+  groupOrder: string[];
   loading: boolean;
   truncated: boolean;
   listLimit: number;
@@ -90,6 +92,7 @@ const state: AppState = {
   search: "",
   selectedTags: new Set(),
   collapsedGroups: new Set(),
+  groupOrder: [],
   loading: false,
   truncated: false,
   listLimit: 5000,
@@ -909,19 +912,36 @@ function renderSectionHeader(section: GroupSection): HTMLElement {
   ]);
 
   if (section.path) {
+    const siblings = groupSiblings(section.path);
+    const siblingIndex = siblings.indexOf(section.path);
+    const canMoveUp = siblingIndex > 0;
+    const canMoveDown = siblingIndex >= 0 && siblingIndex < siblings.length - 1;
+
+    const actionButton = (label: string, glyph: string, handler: () => void, disabled = false) => {
+      const button = el("button", {
+        class: "icon-btn",
+        type: "button",
+        title: `${label} ${section.path}`,
+        disabled,
+        onclick: (event: MouseEvent) => {
+          event.stopPropagation();
+          handler();
+        },
+      }, [glyph]);
+      button.setAttribute("aria-label", `${label} ${section.path}`);
+      return button;
+    };
+
     const actions = el("span", { class: "group-actions" }, [
-      (() => {
-        const rename = el("button", {
-          class: "icon-btn",
-          title: `重命名分组 ${section.path}`,
-          onclick: (event: MouseEvent) => {
-            event.stopPropagation();
-            void renameGroup(section.path);
-          },
-        }, ["✎"]);
-        rename.setAttribute("aria-label", `重命名分组 ${section.path}`);
-        return rename;
-      })(),
+      actionButton("上移分组", "↑", () => moveGroup(section.path, -1), !canMoveUp),
+      actionButton("下移分组", "↓", () => moveGroup(section.path, 1), !canMoveDown),
+      actionButton("分享分组", "↗", () => {
+        showGroupShareDialog(
+          { path: section.path, total: section.total },
+          () => void refreshShareMarks(),
+        );
+      }),
+      actionButton("重命名分组", "✎", () => void renameGroup(section.path)),
     ]);
     header.append(actions);
   }
@@ -931,6 +951,7 @@ function renderSectionHeader(section: GroupSection): HTMLElement {
   header.setAttribute("aria-expanded", collapsed ? "false" : "true");
   header.tabIndex = 0;
   header.addEventListener("keydown", (event: KeyboardEvent) => {
+    if (event.target !== header) return;
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
       toggleGroup(section.path);
@@ -972,7 +993,7 @@ function renderList() {
   const children: HTMLElement[] = [];
   if (draftNode) children.push(draftNode);
 
-  const sections = buildSections(state.filtered);
+  const sections = buildSections(state.filtered, state.groupOrder);
   for (const section of sections) {
     // While filtering, an empty branch is noise: only show sections that still
     // hold matches, and drop the synthetic "未分组" header in the flat case.
@@ -1009,7 +1030,7 @@ function syncTopbar() {
   if (langSelect) langSelect.value = active?.lang ?? "markdown";
   if (groupPicker) {
     groupPicker.setValue(active?.group ?? "");
-    groupPicker.setOptions(allGroupPaths(state.items));
+    groupPicker.setOptions(allGroupPaths(state.items, state.groupOrder));
   }
   if (tagEditor) tagEditor.setTags(active?.tags ?? []);
   if (downloadBtn) {
@@ -1068,11 +1089,12 @@ function openShareDialog() {
 /** After a share link is created or removed, refresh the "已分享" markers. */
 async function refreshShareMarks() {
   try {
-    const { items, truncated, limit, maxBody } = await api.list();
+    const { items, truncated, limit, maxBody, groupOrder } = await api.list();
     state.items = items;
     state.truncated = truncated;
     state.listLimit = limit;
     state.maxBody = maxBody;
+    state.groupOrder = groupOrder ?? [];
     if (state.active && !state.draft) {
       const current = items.find((item) => item.slug === state.active!.slug);
       if (current) state.active = { ...state.active, shareCount: current.shareCount };
@@ -1084,6 +1106,50 @@ async function refreshShareMarks() {
 }
 
 /* ------------------------------- groups ---------------------------------- */
+
+/** All group paths sharing the same parent, in current sidebar order. */
+function groupSiblings(path: string): string[] {
+  const parent = parentGroup(path);
+  return allGroupPaths(state.items, state.groupOrder).filter((entry) => parentGroup(entry) === parent);
+}
+
+let groupOrderSaveChain: Promise<void> = Promise.resolve();
+
+/**
+ * Persist reorders in click order so rapid clicks cannot let an earlier request
+ * land after a later one and resurrect the old order.
+ */
+function persistGroupOrder(previous: string[], next: string[]) {
+  groupOrderSaveChain = groupOrderSaveChain.then(async () => {
+    try {
+      await api.setGroupOrder(next);
+    } catch (error) {
+      if (state.groupOrder === next) {
+        state.groupOrder = previous;
+        renderList();
+      }
+      toast("保存分组顺序失败：" + (error as Error).message, "err");
+    }
+  });
+}
+
+function moveGroup(path: string, direction: -1 | 1) {
+  const siblings = groupSiblings(path);
+  const index = siblings.indexOf(path);
+  if (index < 0) return;
+  const target = siblings[index + direction];
+  if (!target) return;
+
+  const previous = state.groupOrder;
+  const order = allGroupPaths(state.items, state.groupOrder);
+  const from = order.indexOf(path);
+  const to = order.indexOf(target);
+  if (from < 0 || to < 0) return;
+  [order[from], order[to]] = [order[to], order[from]];
+  state.groupOrder = order;
+  renderList();
+  persistGroupOrder(previous, order);
+}
 
 async function renameGroup(from: string) {
   if (hasUnsavedChanges() && state.active?.group && (state.active.group === from || state.active.group.startsWith(from + "/"))) {
@@ -1112,11 +1178,12 @@ async function renameGroup(from: string) {
 
   try {
     const { moved } = await api.renameGroup(from, parsed.value);
-    const { items, truncated, limit, maxBody } = await api.list();
+    const { items, truncated, limit, maxBody, groupOrder } = await api.list();
     state.items = items;
     state.truncated = truncated;
     state.listLimit = limit;
     state.maxBody = maxBody;
+    state.groupOrder = groupOrder ?? [];
     state.collapsedGroups.delete(from);
     if (state.active && !state.draft) {
       const refreshed = items.find((item) => item.slug === state.active!.slug);
@@ -1141,11 +1208,12 @@ async function boot() {
   state.loading = true;
   renderShell();
   try {
-    const { items, truncated, limit, maxBody } = await api.list();
+    const { items, truncated, limit, maxBody, groupOrder } = await api.list();
     state.items = items;
     state.truncated = truncated;
     state.listLimit = limit;
     state.maxBody = maxBody;
+    state.groupOrder = groupOrder ?? [];
     state.loading = false;
     renderTagFilter();
     renderList();

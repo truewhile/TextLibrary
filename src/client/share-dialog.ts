@@ -257,3 +257,151 @@ export function openShareDialog(
   void refresh();
   return { close, refresh };
 }
+
+/**
+ * Bulk-share a group branch: every item in the subtree ends up with a share
+ * link. Existing links are kept; only unshared items get new ones.
+ */
+export function openGroupShareDialog(
+  group: { path: string; total: number },
+  onChange?: () => void,
+) {
+  const body = el("div", { class: "share-body" }, [formSection()]);
+
+  const backdrop = el("div", { class: "modal-backdrop" });
+  const modal = el("div", { class: "modal share-modal" }, [
+    el("div", { class: "modal-head" }, [`分享分组 · ${group.path}`]),
+    el("div", { class: "modal-desc" }, [
+      "分享后该分组及其子分组下的所有条目都会生成分享链接并标记为「已分享」；已分享的条目沿用现有链接。",
+    ]),
+    body,
+  ]);
+
+  const onKey = (event: KeyboardEvent) => {
+    if (event.key === "Escape") close();
+  };
+  function close() {
+    backdrop.remove();
+    document.removeEventListener("keydown", onKey);
+  }
+  backdrop.addEventListener("click", (event) => {
+    if (event.target === backdrop) close();
+  });
+  document.addEventListener("keydown", onKey);
+  backdrop.append(modal);
+  document.body.append(backdrop);
+
+  function formSection(): HTMLElement {
+    const passwordInput = el("input", {
+      class: "field",
+      type: "text",
+      placeholder: `可选，至少 ${MIN_PASSWORD_LENGTH} 位`,
+      spellcheck: false,
+      autocomplete: "off",
+      maxLength: MAX_PASSWORD_LENGTH,
+    });
+    passwordInput.setAttribute("aria-label", "访问密码");
+
+    const error = el("div", { class: "modal-error hidden" });
+    const showError = (message: string) => {
+      error.textContent = message;
+      error.classList.remove("hidden");
+    };
+
+    const submitBtn = el("button", { class: "btn btn-primary", type: "submit" }, [
+      `分享该分组（${group.total} 条）`,
+    ]);
+
+    const form = el("form", { class: "share-form" }, [
+      el("label", { class: "share-field" }, [el("span", {}, ["密码（可选，应用到新链接）"]), passwordInput]),
+      el("div", { class: "share-form-foot" }, [
+        el("span", { class: "share-size" }, [`共 ${group.total} 条`]),
+        submitBtn,
+      ]),
+      error,
+    ]);
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      error.classList.add("hidden");
+
+      const password = normalizePassword(passwordInput.value);
+      if (!password.ok) return showError(password.error);
+
+      submitBtn.disabled = true;
+      submitBtn.textContent = "分享中…";
+      try {
+        const result = await api.shareGroup({ group: group.path, password: password.value });
+        for (const path of result.createdPaths) rememberPassword(path, password.value);
+        toast(
+          result.created > 0
+            ? `已分享 ${result.created} 个条目`
+            : "该分组下条目均已分享",
+          "ok",
+        );
+        body.replaceChildren(resultSection(result.shares));
+        onChange?.();
+      } catch (err) {
+        const message = err instanceof ApiError ? err.message : (err as Error).message;
+        showError(message);
+        submitBtn.disabled = false;
+        submitBtn.textContent = `分享该分组（${group.total} 条）`;
+      }
+    });
+
+    return el("div", { class: "share-group" }, [
+      el("div", { class: "share-group-title" }, ["分享整个分组"]),
+      form,
+    ]);
+  }
+
+  function resultSection(shares: ShareSummary[]): HTMLElement {
+    if (!shares.length) {
+      return el("div", { class: "share-group" }, [
+        el("div", { class: "share-group-title" }, ["分组分享链接"]),
+        el("div", { class: "empty-hint", style: "padding:14px 0" }, ["该分组下还没有条目。"]),
+      ]);
+    }
+
+    const copyAllBtn = el("button", { class: "btn btn-sm", type: "button" }, ["复制全部链接"]);
+    copyAllBtn.addEventListener("click", async () => {
+      const text = shares.map((item) => fullShareUrl(item)).join("\n");
+      const ok = await copyText(text);
+      toast(ok ? `已复制 ${shares.length} 条分享链接` : text, ok ? "ok" : "info");
+    });
+
+    const rows = shares.map((item) => {
+      const copyBtn = el("button", { class: "btn btn-sm", type: "button" }, ["复制"]);
+      copyBtn.addEventListener("click", async () => {
+        const ok = await copyText(fullShareUrl(item));
+        toast(ok ? "已复制分享链接" : fullShareUrl(item), ok ? "ok" : "info");
+      });
+
+      const password = item.protected ? recallPassword(item.path) : "";
+      if (item.protected && !password) {
+        copyBtn.title = "密码只在创建时可见，该浏览器已没有记录，请手动补上 ?p=密码";
+      }
+      const openBtn = el("a", {
+        class: "btn btn-sm btn-ghost",
+        href: `${item.url}${password ? `?p=${encodeURIComponent(password)}` : ""}`,
+        target: "_blank",
+        rel: "noreferrer",
+      }, ["打开"]);
+
+      return el("div", { class: "share-row" }, [
+        el("div", { class: "share-row-main" }, [
+          el("code", { class: "share-path" }, [`/s/${item.path}`]),
+          item.protected ? el("span", { class: "share-badge" }, ["含密码"]) : null,
+        ]),
+        el("div", { class: "share-row-sub" }, [`条目 ${item.slug}`]),
+        el("div", { class: "share-row-actions" }, [copyBtn, openBtn]),
+      ]);
+    });
+
+    return el("div", { class: "share-group" }, [
+      el("div", { class: "share-group-title" }, [`分组分享链接 · ${shares.length} 条`]),
+      el("div", { class: "share-row-actions", style: "margin-bottom:10px" }, [copyAllBtn]),
+      ...rows,
+    ]);
+  }
+}

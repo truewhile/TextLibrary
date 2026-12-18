@@ -40,6 +40,35 @@ export function normalizeGroup(input: unknown): ParseResult<string> {
   return { ok: true, value: raw };
 }
 
+/** Ordering is stored as a flat list of group paths, in the order the sidebar renders them. */
+export function normalizeGroupOrder(input: unknown): ParseResult<string[]> {
+  if (input === undefined || input === null) return { ok: true, value: [] };
+  if (!Array.isArray(input)) return { ok: false, error: "分组顺序必须是字符串数组" };
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of input) {
+    if (typeof entry !== "string") return { ok: false, error: "分组顺序项必须是字符串" };
+    const parsed = normalizeGroup(entry);
+    if (!parsed.ok) return { ok: false, error: parsed.error };
+    if (!parsed.value || seen.has(parsed.value)) continue;
+    seen.add(parsed.value);
+    out.push(parsed.value);
+  }
+  return { ok: true, value: out };
+}
+
+/** Stored order may predate validation or reference deleted groups; drop anything unusable. */
+export function parseStoredGroupOrder(raw: string | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((entry): entry is string => typeof entry === "string" && entry.length > 0 && normalizeGroup(entry).ok);
+  } catch {
+    return [];
+  }
+}
+
 export function normalizeTags(input: unknown): ParseResult<string[]> {
   if (input === undefined || input === null) return { ok: true, value: [] };
 
@@ -95,6 +124,12 @@ export function groupLabel(path: string): string {
 
 export function groupDepth(path: string): number {
   return groupSegments(path).length - 1;
+}
+
+/** Parent path, or "" for a top-level group. */
+export function parentGroup(path: string): string {
+  const index = path.lastIndexOf("/");
+  return index < 0 ? "" : path.slice(0, index);
 }
 
 /** True when `path` sits under `ancestor` (`ops/deploy` is under `ops`). */

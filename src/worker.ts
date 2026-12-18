@@ -1,12 +1,16 @@
 import { Hono, type Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import {
+  isDescendantGroup,
   normalizeGroup,
+  normalizeGroupOrder,
   normalizeTags,
+  parseStoredGroupOrder,
   parseStoredTags,
 } from "./shared/taxonomy";
 import {
   MAX_FILENAME,
+  MAX_SHARE_PATH,
   normalizeFilename,
   normalizePassword,
   normalizeSharePath,
@@ -185,6 +189,18 @@ const bodyKey = (slug: string) => `docs/${slug}`;
 const revPrefix = (slug: string) => `revs/${slug}/`;
 const shareKey = (path: string) => `shares/${path}`;
 const SHARE_PREFIX = "shares/";
+const GROUP_ORDER_KEY = "meta/group-order.json";
+
+/** Words that would collide with the app's own routes and static files. */
+const RESERVED_SHARE_PATHS: Record<string, true> = {
+  api: true,
+  d: true,
+  v: true,
+  s: true,
+  assets: true,
+  index: true,
+  favicon: true,
+};
 
 /**
  * Session cookie for the download routes. The value is derived from the admin
@@ -203,6 +219,12 @@ async function readShare(bucket: R2Bucket, path: string): Promise<ShareRecord | 
   const obj = await bucket.get(shareKey(path));
   if (!obj) return null;
   return parseShareRecord(await obj.text());
+}
+
+async function readGroupOrder(bucket: R2Bucket): Promise<string[]> {
+  const obj = await bucket.get(GROUP_ORDER_KEY);
+  if (!obj) return [];
+  return parseStoredGroupOrder(await obj.text());
 }
 
 async function hashPassword(password: string, salt: string): Promise<string> {
@@ -392,7 +414,32 @@ app.get("/api/items", async (c) => {
   } while (cursor);
 
   items.sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
-  return c.json({ items, truncated, limit: listPageLimit, maxBody });
+  return c.json({
+    items,
+    truncated,
+    limit: listPageLimit,
+    maxBody,
+    groupOrder: await readGroupOrder(c.env.BUCKET),
+  });
+});
+
+app.get("/api/groups/order", async (c) => {
+  return c.json({ paths: await readGroupOrder(c.env.BUCKET) });
+});
+
+app.put("/api/groups/order", async (c) => {
+  let body: { paths?: unknown };
+  try {
+    body = await c.req.json();
+  } catch {
+    return jsonError("请求体必须是 JSON", 400);
+  }
+  const parsed = normalizeGroupOrder(body.paths);
+  if (!parsed.ok) return jsonError(parsed.error, 400);
+  await c.env.BUCKET.put(GROUP_ORDER_KEY, JSON.stringify(parsed.value), {
+    httpMetadata: { contentType: "application/json; charset=utf-8" },
+  });
+  return c.json({ ok: true, paths: parsed.value });
 });
 
 async function collectGroupItems(bucket: R2Bucket, group: string, groupMoveLimit: number) {
@@ -460,6 +507,24 @@ app.post("/api/groups/rename", async (c) => {
     });
     if (res) moved++;
   }
+
+  // Keep a persisted sidebar order attached to the renamed branch.
+  const order = await readGroupOrder(c.env.BUCKET);
+  const nextOrder: string[] = [];
+  const seen = new Set<string>();
+  for (const path of order) {
+    let next = path;
+    if (path === from.value) next = to.value;
+    else if (isDescendantGroup(path, from.value)) {
+      next = to.value ? to.value + path.slice(from.value.length) : "";
+    }
+    if (!next || seen.has(next)) continue;
+    seen.add(next);
+    nextOrder.push(next);
+  }
+  await c.env.BUCKET.put(GROUP_ORDER_KEY, JSON.stringify(nextOrder), {
+    httpMetadata: { contentType: "application/json; charset=utf-8" },
+  });
   return c.json({ ok: true, moved });
 });
 
@@ -810,9 +875,7 @@ app.post("/api/shares", async (c) => {
   const passwordInput = normalizePassword(body.password);
   if (!passwordInput.ok) return jsonError(passwordInput.error, 400);
 
-  // Reserved words would collide with the app's own routes and static files.
-  const reserved = new Set(["api", "d", "v", "s", "assets", "index", "favicon"]);
-  if (reserved.has(pathInput.value.toLowerCase())) {
+  if (RESERVED_SHARE_PATHS[pathInput.value.toLowerCase()]) {
     return jsonError(`分享路径「${pathInput.value}」是保留字，请换一个`, 409);
   }
 
@@ -851,6 +914,84 @@ app.delete("/api/shares/:path", async (c) => {
   if (!existing) return jsonError("分享链接不存在", 404);
   await c.env.BUCKET.delete(shareKey(pathInput.value));
   return c.json({ ok: true, deleted: pathInput.value });
+});
+
+/** Derive a valid single-segment share path from a slug; collisions are suffixed later. */
+function sharePathFromSlug(slug: string): string {
+  const trimmed = slug.replace(/^[^\p{L}\p{N}]+/u, "");
+  const cleaned = (trimmed || "item").replace(/[^\p{L}\p{N}._-]/gu, "-");
+  return cleaned.slice(0, MAX_SHARE_PATH) || "item";
+}
+
+/**
+ * Sharing a group shares every item in its subtree. Items that already have a
+ * share link keep it; unshared items get a path derived from their slug.
+ */
+app.post("/api/groups/share", async (c) => {
+  let body: { group?: unknown; password?: unknown };
+  try {
+    body = await c.req.json();
+  } catch {
+    return jsonError("请求体必须是 JSON", 400);
+  }
+
+  const group = normalizeGroup(body.group);
+  if (!group.ok) return jsonError(group.error, 400);
+  if (!group.value) return jsonError("缺少要分享的分组", 400);
+  const passwordInput = normalizePassword(body.password);
+  if (!passwordInput.ok) return jsonError(passwordInput.error, 400);
+
+  const { groupMoveLimit } = limitsFromEnv(c.env);
+  const matches = await collectGroupItems(c.env.BUCKET, group.value, groupMoveLimit);
+  if (matches.length > groupMoveLimit) {
+    return jsonError(`该分组下条目超过 ${groupMoveLimit} 条，请分批分享`, 413);
+  }
+
+  const allShares = await listShares(c.env.BUCKET);
+  const covered = new Set(allShares.map((record) => record.slug));
+  const created: ShareRecord[] = [];
+  const now = new Date().toISOString();
+
+  for (const { slug } of matches) {
+    if (covered.has(slug)) continue;
+    const salt = crypto.randomUUID();
+    const passwordHash = passwordInput.value ? await hashPassword(passwordInput.value, salt) : "";
+    const base = sharePathFromSlug(slug);
+    let record: ShareRecord | null = null;
+    for (let i = 1; i <= 9999 && !record; i++) {
+      const suffix = i === 1 ? "" : `-${i}`;
+      const path = base.slice(0, MAX_SHARE_PATH - suffix.length) + suffix;
+      if (RESERVED_SHARE_PATHS[path.toLowerCase()]) continue;
+      const candidate: ShareRecord = {
+        path,
+        slug,
+        filename: "",
+        passwordHash,
+        passwordSalt: passwordHash ? salt : "",
+        createdAt: now,
+      };
+      const written = await c.env.BUCKET.put(shareKey(candidate.path), JSON.stringify(candidate), {
+        httpMetadata: { contentType: "application/json; charset=utf-8" },
+        onlyIf: { etagDoesNotMatch: "*" },
+      });
+      if (written) record = candidate;
+    }
+    if (!record) return jsonError(`无法为条目「${slug}」分配分享路径`, 409);
+    created.push(record);
+  }
+
+  const groupSlugs = new Set(matches.map((match) => match.slug));
+  const shares = [...allShares, ...created]
+    .filter((record) => groupSlugs.has(record.slug))
+    .sort((a, b) => a.slug.localeCompare(b.slug, "zh-CN") || a.path.localeCompare(b.path, "zh-CN"))
+    .map(shareSummary);
+
+  return c.json({
+    ok: true,
+    created: created.length,
+    createdPaths: created.map((record) => record.path),
+    shares,
+  });
 });
 
 app.get("/api/items/:slug/revisions", async (c) => {

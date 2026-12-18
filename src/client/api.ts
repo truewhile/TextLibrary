@@ -85,7 +85,13 @@ export const api = {
   ping: () => request<{ ok: boolean }>("/api/ping"),
   logout: () => request<{ ok: boolean }>("/api/logout", { method: "POST" }),
   list: () =>
-    request<{ items: ItemMeta[]; truncated: boolean; limit: number; maxBody: number }>("/api/items"),
+    request<{
+      items: ItemMeta[];
+      truncated: boolean;
+      limit: number;
+      maxBody: number;
+      groupOrder: string[];
+    }>("/api/items"),
   get: (slug: string) => request<Item>(`/api/items/${encodeURIComponent(slug)}`),
   save: (
     slug: string,
@@ -147,6 +153,21 @@ export const api = {
     request<{ ok: boolean; moved: number }>("/api/groups/rename", {
       method: "POST",
       body: JSON.stringify({ from, to }),
+    }),
+  setGroupOrder: (paths: string[]) =>
+    request<{ ok: boolean; paths: string[] }>("/api/groups/order", {
+      method: "PUT",
+      body: JSON.stringify({ paths }),
+    }),
+  shareGroup: (body: { group: string; password: string }) =>
+    request<{
+      ok: boolean;
+      created: number;
+      createdPaths: string[];
+      shares: ShareSummary[];
+    }>("/api/groups/share", {
+      method: "POST",
+      body: JSON.stringify(body),
     }),
   shares: (slug?: string) =>
     request<{ shares: ShareSummary[] }>(

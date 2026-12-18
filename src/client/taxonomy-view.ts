@@ -1,6 +1,41 @@
 import type { ItemMeta } from "./api";
 import { groupAncestors, groupLabel, groupSegments } from "../shared/taxonomy";
 
+/**
+ * Compare two group paths in tree pre-order: at the first differing level,
+ * follow the stored order; unlisted paths fall back to alphabetical order.
+ * Ancestors always sort before their descendants.
+ */
+function compareGroupPaths(a: string, b: string, rank: Map<string, number>): number {
+  if (a === b) return 0;
+  const sa = groupSegments(a);
+  const sb = groupSegments(b);
+  const depth = Math.min(sa.length, sb.length);
+  let pa = "";
+  let pb = "";
+  for (let i = 0; i < depth; i++) {
+    pa = i === 0 ? sa[i] : `${pa}/${sa[i]}`;
+    pb = i === 0 ? sb[i] : `${pb}/${sb[i]}`;
+    if (pa === pb) continue;
+    const ra = rank.get(pa);
+    const rb = rank.get(pb);
+    if (ra !== undefined && rb !== undefined) return ra - rb;
+    if (ra !== undefined) return -1;
+    if (rb !== undefined) return 1;
+    return pa.localeCompare(pb, "zh-CN");
+  }
+  return sa.length - sb.length;
+}
+
+/** Sort paths into sidebar display order using the persisted group order. */
+export function sortGroupPaths(paths: Iterable<string>, order: string[]): string[] {
+  const rank = new Map<string, number>();
+  order.forEach((path, index) => {
+    if (!rank.has(path)) rank.set(path, index);
+  });
+  return [...paths].sort((a, b) => compareGroupPaths(a, b, rank));
+}
+
 export type GroupSection = {
   path: string;
   label: string;
@@ -18,7 +53,7 @@ export type TagSummary = { tag: string; count: number };
  * Flatten the group tree into ordered sections so a nested path set renders as
  * indented rows instead of a recursive component tree.
  */
-export function buildSections(items: ItemMeta[]): GroupSection[] {
+export function buildSections(items: ItemMeta[], groupOrder: string[] = []): GroupSection[] {
   const paths = new Set<string>();
   for (const item of items) {
     if (!item.group) continue;
@@ -26,7 +61,7 @@ export function buildSections(items: ItemMeta[]): GroupSection[] {
     for (const ancestor of groupAncestors(item.group)) paths.add(ancestor);
   }
 
-  const ordered = [...paths].sort((a, b) => a.localeCompare(b, "zh-CN"));
+  const ordered = sortGroupPaths(paths, groupOrder);
   const sections: GroupSection[] = ordered.map((path) => ({
     path,
     label: groupLabel(path),
@@ -96,12 +131,12 @@ export function filterItems(items: ItemMeta[], query: string, selected: Set<stri
 }
 
 /** Every group path currently in use, for the group input's suggestions. */
-export function allGroupPaths(items: ItemMeta[]): string[] {
+export function allGroupPaths(items: ItemMeta[], groupOrder: string[] = []): string[] {
   const paths = new Set<string>();
   for (const item of items) {
     if (!item.group) continue;
     paths.add(item.group);
     for (const ancestor of groupAncestors(item.group)) paths.add(ancestor);
   }
-  return [...paths].sort((a, b) => a.localeCompare(b, "zh-CN"));
+  return sortGroupPaths(paths, groupOrder);
 }

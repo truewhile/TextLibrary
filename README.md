@@ -6,10 +6,11 @@
 
 - **单 Worker 同时提供 API 和页面**：Workers Static Assets 托管前端，同源 `/api` 提供读写接口。
 - **R2 单存储**：一切按对象存，`docs/<slug>` 正文，`revs/<slug>/<时间戳>-<随机>` 历史快照。
-- **多级分组**：条目的 `group` 支持 `ops/deploy/prod` 这样的路径（最多 4 级），侧栏按分支折叠展示，可一键重命名整棵子树。
+- **多级分组**：条目的 `group` 支持 `ops/deploy/prod` 这样的路径（最多 4 级），侧栏按分支折叠展示，可一键重命名整棵子树，也可用分组标题上的 ↑ / ↓ 调整同级顺序（顺序持久化到 R2）。
 - **多标签 + 组合筛选**：每个条目最多 8 个标签；侧栏标签条可多选，多个标签按「同时满足」交集过滤，标签或分组都参与搜索。
 - **公开下载链接**：`GET /d/<slug>` 直接返回文件（`attachment`，带正确扩展名与 MIME），不需要令牌；加 `?inline=1` 改为内联预览；响应头 `X-Textlibrary-Group` / `X-Textlibrary-Tags` 暴露分组与标签。
 - **自定义分享链接**：每个条目可额外生成多条 `/s/<自定义路径>` 别名，可自定义另存文件名，可选设置密码（密码拼在链接里，如 `/s/team-deploy?p=密码`），可随时删除；不影响原有的 `/d/<slug>`。
+- **整组分享**：分组标题上的 ↗ 可一次分享该分组及其子分组下的所有条目；未分享的条目会按 slug 自动生成 `/s/<路径>` 链接，已分享的条目沿用现有链接，可选统一设置密码。
 - **在线编辑**：CodeMirror 6，支持 Markdown / JavaScript / TypeScript / JSON / YAML / Shell / Python / PowerShell 高亮，带缩进参考线（含当前块高亮）；Markdown 提供编辑 / 分栏 / 预览三种视图。
 - **历史版本**：每次保存自动快照上一版，可在抽屉里查看、下载单个版本、一键恢复；恢复前会先把当前内容也存成快照，默认保留最近 20 个版本（`MAX_REVISIONS` 可调）。
 - **乐观并发控制**：基于 R2 etag，多标签页同时改同一条目不会被静默覆盖。
@@ -175,6 +176,7 @@ npx wrangler secret put MAX_BODY
 | `docs/<slug>` | 正文；`customMetadata` 存 `title`、`kind`(doc/script)、`lang`、`group`、`tags`(JSON 数组字符串)、`createdAt`、`updatedAt` |
 | `revs/<slug>/<ts>-<rand>` | 历史快照；`customMetadata` 存 `savedAt`、`title`、`lang`、`size` |
 | `shares/<path>` | 分享链接记录（JSON）：`slug`、`filename`、`passwordHash`、`passwordSalt`、`createdAt` |
+| `meta/group-order.json` | 侧栏分组顺序（JSON 字符串数组） |
 
 `lang` 决定下载时的扩展名（`markdown → .md`、`shell → .sh`、`python → .py` …）；slug 自带扩展名时以 slug 为准。
 
@@ -199,6 +201,9 @@ slug 允许中英文、数字和 `._-`，但拒绝路径分隔符、控制字符
 | GET | `/api/items/:slug/revisions/:key` | 读取某个版本正文 |
 | POST | `/api/items/:slug/revisions/:key/restore` | 恢复到某个版本 |
 | POST | `/api/groups/rename` | 重命名分组，`{ "from": "ops/deploy", "to": "infra/deploy" }`，`to` 为空表示移到未分组 |
+| GET | `/api/groups/order` | 读取持久化的分组顺序，返回 `{ "paths": [...] }` |
+| PUT | `/api/groups/order` | 保存分组顺序，`{ "paths": ["ops", "ops/deploy", ...] }` |
+| POST | `/api/groups/share` | 分享整个分组（含子分组）：未分享的条目按 slug 创建分享链接，返回 `{ "created", "createdPaths", "shares" }`；`{ "group", "password" }` |
 | GET | `/api/shares[?slug=]` | 列出分享链接（可选按条目过滤），不返回密码 |
 | POST | `/api/shares` | 创建分享链接，`{ "slug", "path", "filename", "password" }`；返回一次明文 `password` |
 | DELETE | `/api/shares/:path` | 删除分享链接 |
