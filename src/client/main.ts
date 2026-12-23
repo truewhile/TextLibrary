@@ -3,7 +3,7 @@ import { api, ApiError, getToken, setToken, type ItemKind, type ItemMeta, type R
 import { createEditor, type EditorHandle } from "./editor";
 import { confirmDialog, el, formatBytes, formatClock, promptDialog, timeAgo, toast } from "./ui";
 import { createGroupPicker, createTagEditor, type GroupPickerHandle, type TagEditorHandle } from "./taxonomy-editor";
-import { allGroupPaths, buildSections, collectTags, filterItems, isSectionHidden, type GroupSection } from "./taxonomy-view";
+import { allGroupPaths, buildSections, collectTags, defaultCollapsedGroups, filterItems, isSectionHidden, type GroupSection } from "./taxonomy-view";
 import { groupAncestors, normalizeGroup, parentGroup } from "../shared/taxonomy";
 import { openGroupShareDialog as showGroupShareDialog, openShareDialog as showShareDialog } from "./share-dialog";
 import {
@@ -1214,6 +1214,7 @@ async function boot() {
     state.listLimit = limit;
     state.maxBody = maxBody;
     state.groupOrder = groupOrder ?? [];
+    state.collapsedGroups = defaultCollapsedGroups(items);
     state.loading = false;
     renderTagFilter();
     renderList();

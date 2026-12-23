@@ -85,6 +85,14 @@ export function buildSections(items: ItemMeta[], groupOrder: string[] = []): Gro
   return sections;
 }
 
+/** Initial sidebar state: every group starts collapsed so only group headers show; ungrouped items stay visible only when no group exists. */
+export function defaultCollapsedGroups(items: ItemMeta[]): Set<string> {
+  const collapsed = new Set<string>();
+  for (const section of buildSections(items)) collapsed.add(section.path);
+  if (!items.some((item) => item.group)) collapsed.delete("");
+  return collapsed;
+}
+
 /** Hide a section when any of its ancestors is collapsed. */
 export function isSectionHidden(section: GroupSection, collapsed: Set<string>): boolean {
   if (!section.path) return false;
