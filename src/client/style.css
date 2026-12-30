@@ -1025,7 +1025,9 @@ input.field::placeholder {
    `overflow: visible` child's overflowing glyphs alone are clipped, not counted,
    so the pane's scrollbar would stay inert. */
 .md-preview.is-scroll-x pre {
-  overflow-x: visible;
+  /* Both axes: a leftover `overflow-y: auto` turns `visible` back into `auto`,
+     and the block would then capture the sticky per-line copy buttons. */
+  overflow: visible;
   width: max-content;
   min-width: 100%;
 }
@@ -1197,6 +1199,8 @@ input.field::placeholder {
 .md-preview pre.md-code-block {
   /* Leave a quiet top strip for the IDEA-style copy affordance. */
   padding-top: 28px;
+  /* Centres the per-line buttons under the whole-block one. */
+  padding-left: 7px;
 }
 
 .md-preview pre code {
@@ -1246,6 +1250,79 @@ input.field::placeholder {
 .md-code-copy:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
+}
+
+/* As wide as the longest line, so every line's button can stay pinned while the
+   block is scrolled sideways. */
+.md-preview pre code.md-code-lines {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+}
+
+.md-code-line {
+  display: block;
+}
+
+.md-code-line:hover {
+  background: var(--code-inline-bg);
+}
+
+.md-line-copy,
+.md-line-spacer {
+  display: inline-block;
+  width: 22px;
+  height: 20px;
+  margin-right: 6px;
+  vertical-align: top;
+}
+
+.md-line-copy {
+  position: sticky;
+  left: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: var(--pre-bg);
+  color: var(--text-dim);
+  cursor: pointer;
+  opacity: 0;
+  user-select: none;
+}
+
+.md-line-copy svg {
+  display: block;
+  margin: auto;
+  width: 13px;
+  height: 13px;
+}
+
+.md-code-line:hover .md-line-copy,
+.md-line-copy:focus-visible {
+  opacity: 0.95;
+}
+
+.md-line-copy:hover,
+.md-line-copy:focus-visible {
+  background: var(--bg-elev-2);
+  color: var(--text);
+}
+
+.md-line-copy.is-copied {
+  opacity: 1;
+  color: var(--ok);
+}
+
+.md-line-copy:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* Touch screens have no hover to reveal the buttons with. */
+@media (hover: none) {
+  .md-line-copy {
+    opacity: 0.55;
+  }
 }
 
 .md-preview table {

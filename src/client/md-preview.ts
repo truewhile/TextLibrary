@@ -26,44 +26,94 @@ const CHECK_ICON =
   '<path fill="currentColor" d="M6.7 11.3 3.4 8l1.1-1.1 2.2 2.2 4.8-4.8L12.6 5.4 6.7 11.3Z"/>' +
   "</svg>";
 
+function createCopyButton(className: string, label: string): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = className;
+  button.title = label;
+  button.setAttribute("aria-label", label);
+  button.innerHTML = COPY_ICON;
+  return button;
+}
+
+async function copyWithFeedback(button: HTMLButtonElement, text: string): Promise<void> {
+  const label = button.getAttribute("aria-label") ?? "复制";
+  const ok = await copyText(text);
+  if (!ok) {
+    button.title = "复制失败";
+    return;
+  }
+  button.classList.add("is-copied");
+  button.innerHTML = CHECK_ICON;
+  button.title = "已复制";
+  window.setTimeout(() => {
+    if (!button.isConnected) return;
+    button.classList.remove("is-copied");
+    button.innerHTML = COPY_ICON;
+    button.title = label;
+  }, 1400);
+}
+
 /**
- * IDEA-style copy control: a quiet icon in the top-left of each fenced code
- * block. Wired after sanitize so the button is never stripped by DOMPurify.
+ * Give every non-blank line its own copy button. Each line keeps its trailing
+ * newline and the buttons hold no text, so `code.textContent` stays identical
+ * to the source and whole-block copy is unaffected.
+ */
+function splitCodeLines(code: HTMLElement): void {
+  const lines = (code.textContent ?? "").split(/(?<=\n)/);
+  const fragment = document.createDocumentFragment();
+
+  lines.forEach((line, index) => {
+    const row = document.createElement("span");
+    row.className = "md-code-line";
+
+    if (line.trim()) {
+      row.append(createCopyButton("md-line-copy", `复制第 ${index + 1} 行`));
+    } else {
+      // Same footprint as a button, so blank lines stay aligned with the rest.
+      const spacer = document.createElement("span");
+      spacer.className = "md-line-spacer";
+      row.append(spacer);
+    }
+
+    row.append(line);
+    fragment.append(row);
+  });
+
+  code.classList.add("md-code-lines");
+  code.replaceChildren(fragment);
+}
+
+/**
+ * IDEA-style copy controls: a quiet icon in the top-left of each fenced code
+ * block copies everything, and one in front of each line copies just that line.
+ * Wired after sanitize so the buttons are never stripped by DOMPurify.
  */
 export function enhanceMarkdownCodeBlocks(root: HTMLElement): void {
   for (const pre of root.querySelectorAll("pre")) {
     if (pre.querySelector(":scope > .md-code-copy")) continue;
     pre.classList.add("md-code-block");
 
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "md-code-copy";
-    button.title = "复制代码";
-    button.setAttribute("aria-label", "复制代码");
-    button.innerHTML = COPY_ICON;
+    const code = pre.querySelector("code");
+    // Hand-written HTML inside a <pre> may carry markup that splitting would drop.
+    if (code && code.childElementCount === 0) splitCodeLines(code);
 
-    button.addEventListener("click", async (event) => {
+    const button = createCopyButton("md-code-copy", "复制代码");
+    pre.prepend(button);
+
+    // One delegated listener per block, however many lines it has.
+    pre.addEventListener("click", (event) => {
+      const target = (event.target as Element).closest<HTMLButtonElement>(".md-code-copy, .md-line-copy");
+      if (!target) return;
       event.preventDefault();
       event.stopPropagation();
-      const code = pre.querySelector("code");
-      const text = code?.textContent ?? pre.textContent ?? "";
-      const ok = await copyText(text);
-      if (!ok) {
-        button.title = "复制失败";
-        return;
-      }
-      button.classList.add("is-copied");
-      button.innerHTML = CHECK_ICON;
-      button.title = "已复制";
-      window.setTimeout(() => {
-        if (!button.isConnected) return;
-        button.classList.remove("is-copied");
-        button.innerHTML = COPY_ICON;
-        button.title = "复制代码";
-      }, 1400);
-    });
 
-    pre.prepend(button);
+      const text =
+        target === button
+          ? (code?.textContent ?? pre.textContent ?? "")
+          : (target.parentElement?.textContent ?? "").replace(/\r?\n$/, "");
+      void copyWithFeedback(target, text);
+    });
   }
 }
 
